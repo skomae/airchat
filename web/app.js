@@ -200,7 +200,9 @@ function saveKnownPeers(set) {
   try { localStorage.setItem(PEERS_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
 }
 
+let peersRenderToken = 0;
 async function renderPeers() {
+  const token = ++peersRenderToken;
   const list = mesh.peerList();
   $('#peerCount').textContent = list.length + ' connected';
   const known = knownPeers();
@@ -208,10 +210,12 @@ async function renderPeers() {
   el.textContent = '';
   const frag = document.createDocumentFragment();
   for (const p of list) {
+    if (token !== peersRenderToken) return; // a newer render superseded this one
     const row = document.createElement('div');
     row.className = 'peer-row';
     if (p.pub) {
       const c = await authorCode(p.pub);
+      if (token !== peersRenderToken) return;
       const tag = known.has(p.pub) ? 'known' : 'new';
       if (!known.has(p.pub)) { known.add(p.pub); saveKnownPeers(known); }
       const w = document.createElement('span');
@@ -229,6 +233,7 @@ async function renderPeers() {
     }
     frag.appendChild(row);
   }
+  if (token !== peersRenderToken) return;
   el.appendChild(frag);
 }
 
