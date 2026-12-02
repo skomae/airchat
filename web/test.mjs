@@ -45,7 +45,7 @@ check('fullFingerprint is 64 hex chars', /^[0-9a-f]{64}$/.test(fp));
 const tampered = { ...msg, content: 'HELLO' };
 check('tampering content flips verifyMessage to false', (await verifyMessage(tampered)) === false);
 
-const tamperedSig = { ...msg, sig: msg.sig.slice(0, -2) + '00' };
+const tamperedSig = { ...msg, sig: (msg.sig[0] === '0' ? '1' : '0') + msg.sig.slice(1) };
 check('tampering sig flips verifyMessage to false', (await verifyMessage(tamperedSig)) === false);
 
 console.log('---');

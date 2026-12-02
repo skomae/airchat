@@ -34,9 +34,22 @@
     </div>
   </section>
 
+  <section class="room">
+    <div class="room-head">
+      <h2>Room</h2>
+      <span class="room-status" id="roomStatus">auto-join</span>
+    </div>
+    <div class="room-row">
+      <input id="roomCode" type="text" placeholder="room code" autocomplete="off" spellcheck="false" />
+      <button class="btn" id="joinBtn" type="button">Join</button>
+      <button class="btn btn-ghost" id="newRoomBtn" type="button">New</button>
+    </div>
+    <div class="peer-list" id="peerList"></div>
+  </section>
+
   <section class="peers">
     <div class="peers-head">
-      <h2>Peers</h2>
+      <h2>Manual (offline)</h2>
       <span class="peer-count" id="peerCount">0 connected</span>
     </div>
 

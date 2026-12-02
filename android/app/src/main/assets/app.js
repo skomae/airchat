@@ -1,19 +1,18 @@
-// app.js — UI wiring: identity header, feed, compose, peers, panic.
-import {
-  loadIdentity, shortCode, wordCode, fullFingerprint,
-} from './crypto.js';
+// app.js — UI wiring: identity header, room, feed, compose, peers, panic.
+import { loadIdentity, shortCode, wordCode, fullFingerprint } from './crypto.js';
 import * as store from './store.js';
 import { initMesh, setIdentity } from './mesh.js';
+
+const SIGNAL_URL = 'wss://signal.fr1.x0t.cc';
+const ROOM_KEY = 'ac_room';
+const PEERS_KEY = 'ac_peers';
 
 const $ = (sel) => document.querySelector(sel);
 
 const codeCache = new Map();
 async function authorCode(author) {
   if (!codeCache.has(author)) {
-    codeCache.set(author, {
-      short: await shortCode(author),
-      word: await wordCode(author),
-    });
+    codeCache.set(author, { short: await shortCode(author), word: await wordCode(author) });
   }
   return codeCache.get(author);
 }
@@ -25,7 +24,10 @@ function truncateFp(fp) {
 let identity = null;
 let replyTo = null;
 
-const mesh = initMesh({ onMessage: () => renderFeed() });
+const mesh = initMesh({
+  onMessage: () => renderFeed(),
+  onPeerChange: () => renderPeers(),
+});
 
 async function renderHeader() {
   const sc = await shortCode(identity.publicKeyHex);
@@ -162,6 +164,71 @@ async function copyText(text, btn) {
   setTimeout(() => { btn.textContent = old; }, 1200);
 }
 
+// --- room / signaling ---
+function randomCode() {
+  return Math.random().toString(36).slice(2, 8);
+}
+function getRoom() {
+  try { return localStorage.getItem(ROOM_KEY) || 'airchat'; } catch (e) { return 'airchat'; }
+}
+function setRoom(code) {
+  try { localStorage.setItem(ROOM_KEY, code); } catch (e) { /* storage unavailable */ }
+}
+
+function connect() {
+  const code = ($('#roomCode').value || '').trim() || 'airchat';
+  setRoom(code);
+  mesh.connectSignaling(SIGNAL_URL);
+  mesh.joinRoom(code);
+  $('#roomStatus').textContent = 'joined ' + code;
+}
+
+function newRoom() {
+  $('#roomCode').value = randomCode();
+  connect();
+}
+
+// --- peers ---
+function knownPeers() {
+  try { return new Set(JSON.parse(localStorage.getItem(PEERS_KEY) || '[]')); } catch (e) { return new Set(); }
+}
+function saveKnownPeers(set) {
+  try { localStorage.setItem(PEERS_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
+}
+
+async function renderPeers() {
+  const list = mesh.peerList();
+  $('#peerCount').textContent = list.length + ' connected';
+  const known = knownPeers();
+  const el = $('#peerList');
+  el.textContent = '';
+  const frag = document.createDocumentFragment();
+  for (const p of list) {
+    const row = document.createElement('div');
+    row.className = 'peer-row';
+    if (p.pub) {
+      const c = await authorCode(p.pub);
+      const tag = known.has(p.pub) ? 'known' : 'new';
+      if (!known.has(p.pub)) { known.add(p.pub); saveKnownPeers(known); }
+      const w = document.createElement('span');
+      w.className = 'peer-word';
+      w.textContent = c.word;
+      const s = document.createElement('span');
+      s.className = 'peer-short';
+      s.textContent = '#' + c.short;
+      const t = document.createElement('span');
+      t.className = 'peer-tag';
+      t.textContent = tag;
+      row.append(w, s, t);
+    } else {
+      row.textContent = 'connecting…';
+    }
+    frag.appendChild(row);
+  }
+  el.appendChild(frag);
+}
+
+// --- manual fallback ---
 async function handleCreateInvite() {
   try {
     const b64 = await mesh.createInvite();
@@ -208,26 +275,30 @@ function wireEvents() {
   $('#fingerprintCopy').addEventListener('click', () => {
     copyText($('#fingerprint').dataset.full, $('#fingerprintCopy'));
   });
+  $('#joinBtn').addEventListener('click', connect);
+  $('#newRoomBtn').addEventListener('click', newRoom);
+  $('#roomCode').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') connect();
+  });
   $('#createInviteBtn').addEventListener('click', handleCreateInvite);
   $('#copyInviteBtn').addEventListener('click', () => copyText($('#inviteOut').value, $('#copyInviteBtn')));
   $('#acceptInviteBtn').addEventListener('click', handleAcceptInvite);
   $('#copyAnswerBtn').addEventListener('click', () => copyText($('#answerOut').value, $('#copyAnswerBtn')));
   $('#completeBtn').addEventListener('click', handleCompleteHandshake);
   $('#panicBtn').addEventListener('click', handlePanic);
-  setInterval(() => {
-    $('#peerCount').textContent = mesh.peers() + ' connected';
-  }, 1000);
 }
 
 async function init() {
   if ('serviceWorker' in navigator) {
-    try { navigator.serviceWorker.register('./sw.js').catch(() => {}); } catch (e) {}
+    try { navigator.serviceWorker.register('./sw.js').catch(() => {}); } catch (e) { /* ignore */ }
   }
   identity = await loadIdentity();
   setIdentity(identity);
   wireEvents();
+  $('#roomCode').value = getRoom();
   await renderHeader();
   await renderFeed();
+  connect();
   $('#compose').focus();
 }
 

@@ -1,5 +1,5 @@
 // sw.js — cache-first service worker for the Air Chat PWA.
-const CACHE = 'air-chat-v1';
+const CACHE = 'air-chat-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './envelope.js',
   './store.js',
   './mesh.js',
+  './signaling.js',
   './words.js',
   './style.css',
   './manifest.webmanifest',

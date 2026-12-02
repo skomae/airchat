@@ -1,14 +1,20 @@
-// mesh.js — WebRTC DataChannel peer-to-peer mesh (LAN, host candidates only).
+// mesh.js — WebRTC DataChannel peer-to-peer mesh over LAN.
+// Two transports: automatic room-based signaling (WebSocket relay) and a manual
+// copy-paste fallback. Non-trickle ICE (candidates baked into the SDP), so the
+// wire only ever carries an offer or an answer.
 import { buildMessage, messageId, verifyMessage } from './envelope.js';
 import * as store from './store.js';
+import { initSignaling } from './signaling.js';
 
 const TTL_DEFAULT = 8;
 const FUTURE_WINDOW_MS = 3600_000;   // 1 hour
 const DECAY_WINDOW_MS = 86_400_000;  // 24 hours
 
-const peers = new Map();   // id -> { pc, channel, ready }
-let pendingPeer = null;    // initiator peer awaiting a remote answer
+const peers = new Map();   // key -> { pc, channel, ready, pub }
+let pendingPeer = null;    // manual initiator awaiting a remote answer
+let signaling = null;
 let onMessage = () => {};
+let onPeerChange = () => {};
 let identity = null;
 let seq = 0;
 
@@ -16,40 +22,33 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function b64encode(str) {
-  const bytes = encoder.encode(str);
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin);
+  const b = encoder.encode(str);
+  let s = '';
+  for (const x of b) s += String.fromCharCode(x);
+  return btoa(s);
 }
-
 function b64decode(b64) {
   const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return decoder.decode(bytes);
+  const a = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+  return decoder.decode(a);
 }
-
-function encodeSdp(desc) {
-  return b64encode(JSON.stringify({ type: desc.type, sdp: desc.sdp }));
-}
-
-function decodeSdp(b64, defaultType) {
-  let s;
-  try { s = b64decode(b64); } catch (e) { throw new Error('invalid base64 SDP'); }
+function encodeSdp(desc) { return b64encode(JSON.stringify({ type: desc.type, sdp: desc.sdp })); }
+function decodeSdp(b64, def) {
   try {
-    const obj = JSON.parse(s);
-    if (obj && typeof obj.sdp === 'string') return { type: obj.type || defaultType, sdp: obj.sdp };
+    const o = JSON.parse(b64decode(b64));
+    if (o && typeof o.sdp === 'string') return { type: o.type || def, sdp: o.sdp };
   } catch (e) { /* fall through to raw SDP */ }
-  return { type: defaultType, sdp: s };
+  return { type: def, sdp: b64decode(b64) };
 }
 
 function waitIceComplete(pc) {
   return new Promise((resolve) => {
     if (pc.iceGatheringState === 'complete') return resolve();
-    const timer = setTimeout(done, 5000);
+    const t = setTimeout(done, 4000);
     function onChange() { if (pc.iceGatheringState === 'complete') done(); }
     function done() {
-      clearTimeout(timer);
+      clearTimeout(t);
       pc.removeEventListener('icegatheringstatechange', onChange);
       resolve();
     }
@@ -57,49 +56,55 @@ function waitIceComplete(pc) {
   });
 }
 
-function newId() {
-  try {
-    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  } catch (e) { /* non-secure context */ }
-  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+function makePeer(key) {
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  const peer = { key, pc, channel: null, ready: false, pub: null };
+  peers.set(key, peer);
+  return peer;
 }
 
 function attachChannel(peer, channel) {
   peer.channel = channel;
-  channel.onopen = () => { peer.ready = true; };
-  channel.onclose = () => { removePeer(peer); };
-  channel.onerror = () => { removePeer(peer); };
+  channel.onopen = () => {
+    peer.ready = true;
+    try {
+      if (identity) channel.send(JSON.stringify({ t: 'hello', pub: identity.publicKeyHex }));
+    } catch (e) { /* channel gone */ }
+    onPeerChange();
+  };
+  channel.onclose = () => removePeer(peer.key);
+  channel.onerror = () => removePeer(peer.key);
   channel.onmessage = (e) => {
     let data;
     try { data = JSON.parse(e.data); } catch (err) { return; }
+    if (data && data.t === 'hello') { peer.pub = data.pub; onPeerChange(); return; }
     handleIncoming(data, peer);
   };
 }
 
-function removePeer(peer) {
-  for (const [id, p] of peers) {
-    if (p === peer) { peers.delete(id); break; }
-  }
-  if (pendingPeer === peer) pendingPeer = null;
-  try { peer.channel && peer.channel.close(); } catch (e) {}
-  try { peer.pc && peer.pc.close(); } catch (e) {}
+function removePeer(key) {
+  const p = peers.get(key);
+  if (!p) return;
+  peers.delete(key);
+  try { p.channel && p.channel.close(); } catch (e) { /* already closed */ }
+  try { p.pc && p.pc.close(); } catch (e) { /* already closed */ }
+  onPeerChange();
 }
 
+// Policy order: verify -> dedup -> quarantine -> decay -> accept + forward (TTL).
 async function handleIncoming(data, fromPeer) {
   if (!data || typeof data !== 'object') return;
-
   let ok;
   try { ok = await verifyMessage(data); } catch (e) { return; }
-  if (!ok) return; // invalid signature — ignore
+  if (!ok) return;
 
   let id;
   try { id = await messageId(data); } catch (e) { return; }
-  if (store.has(id)) return; // dedup
+  if (store.has(id)) return;
 
   const now = Date.now();
   const ts = data.timestampMs;
 
-  // 2. quarantine: future > 1h -> store+display flagged, do NOT forward
   if (ts - now > FUTURE_WINDOW_MS) {
     store.markSeen(id);
     const stored = { ...data, id, clockSuspect: true };
@@ -108,10 +113,8 @@ async function handleIncoming(data, fromPeer) {
     return;
   }
 
-  // 3. decay: older than 24h -> drop entirely
   if (now - ts > DECAY_WINDOW_MS) return;
 
-  // 4. accept: mark seen, store, display, forward (decrement TTL)
   store.markSeen(id);
   const stored = { ...data, id };
   store.add(stored);
@@ -131,10 +134,87 @@ function forward(data, fromPeer, ttl) {
   }
 }
 
-export function setIdentity(ident) {
-  identity = ident;
-  seq = 0;
+// --- signaling-driven connections ---
+async function offerTo(remoteId) {
+  if (peers.has(remoteId)) return;
+  const peer = makePeer(remoteId);
+  const sendSignal = (data) => signaling.send(remoteId, data);
+  const ch = peer.pc.createDataChannel('chat');
+  attachChannel(peer, ch);
+  const offer = await peer.pc.createOffer();
+  await peer.pc.setLocalDescription(offer);
+  await waitIceComplete(peer.pc);
+  sendSignal({ t: 'offer', sdp: peer.pc.localDescription.sdp });
 }
+
+async function handleOffer(remoteId, sdp) {
+  if (peers.has(remoteId)) return;
+  const peer = makePeer(remoteId);
+  const sendSignal = (data) => signaling.send(remoteId, data);
+  peer.pc.ondatachannel = (e) => attachChannel(peer, e.channel);
+  await peer.pc.setRemoteDescription({ type: 'offer', sdp });
+  const answer = await peer.pc.createAnswer();
+  await peer.pc.setLocalDescription(answer);
+  await waitIceComplete(peer.pc);
+  sendSignal({ t: 'answer', sdp: peer.pc.localDescription.sdp });
+}
+
+async function handleAnswer(remoteId, sdp) {
+  const p = peers.get(remoteId);
+  if (!p) return;
+  await p.pc.setRemoteDescription({ type: 'answer', sdp });
+}
+
+function connectSignaling(url) {
+  if (signaling) return;
+  signaling = initSignaling({
+    url,
+    onPeerJoined: (id) => offerTo(id),
+    onSignal: (from, data) => {
+      if (!data) return;
+      if (data.t === 'offer') handleOffer(from, data.sdp);
+      else if (data.t === 'answer') handleAnswer(from, data.sdp);
+    },
+    onPeerLeft: (id) => removePeer(id),
+  });
+}
+
+function joinRoom(code) {
+  if (signaling) signaling.join(code);
+}
+
+// --- manual copy-paste fallback ---
+async function createInvite() {
+  const key = 'm' + Math.random().toString(36).slice(2);
+  const peer = makePeer(key);
+  const ch = peer.pc.createDataChannel('chat');
+  attachChannel(peer, ch);
+  pendingPeer = peer;
+  const offer = await peer.pc.createOffer();
+  await peer.pc.setLocalDescription(offer);
+  await waitIceComplete(peer.pc);
+  return encodeSdp(peer.pc.localDescription);
+}
+
+async function acceptInvite(offerB64) {
+  const key = 'm' + Math.random().toString(36).slice(2);
+  const peer = makePeer(key);
+  peer.pc.ondatachannel = (e) => attachChannel(peer, e.channel);
+  await peer.pc.setRemoteDescription(decodeSdp(offerB64, 'offer'));
+  const answer = await peer.pc.createAnswer();
+  await peer.pc.setLocalDescription(answer);
+  await waitIceComplete(peer.pc);
+  return encodeSdp(peer.pc.localDescription);
+}
+
+async function completeHandshake(answerB64) {
+  if (!pendingPeer) throw new Error('no pending invite to complete');
+  await pendingPeer.pc.setRemoteDescription(decodeSdp(answerB64, 'answer'));
+  pendingPeer = null;
+}
+
+// --- send / query ---
+export function setIdentity(ident) { identity = ident; seq = 0; }
 
 export async function send(content, parent = null) {
   if (!identity) throw new Error('no identity');
@@ -161,50 +241,17 @@ export async function send(content, parent = null) {
   return stored;
 }
 
-async function createInvite() {
-  const pc = new RTCPeerConnection({ iceServers: [] });
-  const channel = pc.createDataChannel('chat');
-  const peer = { pc, channel: null, ready: false };
-  attachChannel(peer, channel);
-  peers.set(newId(), peer);
-  pendingPeer = peer;
-
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitIceComplete(pc);
-  return encodeSdp(pc.localDescription);
-}
-
-async function acceptInvite(offerB64) {
-  const offer = decodeSdp(offerB64, 'offer');
-  const pc = new RTCPeerConnection({ iceServers: [] });
-  const peer = { pc, channel: null, ready: false };
-  pc.addEventListener('datachannel', (e) => attachChannel(peer, e.channel));
-  peers.set(newId(), peer);
-
-  await pc.setRemoteDescription(offer);
-  const answer = await pc.createAnswer();
-  await pc.setLocalDescription(answer);
-  await waitIceComplete(pc);
-  return encodeSdp(pc.localDescription);
-}
-
-async function completeHandshake(answerB64) {
-  const answer = decodeSdp(answerB64, 'answer');
-  if (!pendingPeer) throw new Error('no pending invite to complete');
-  await pendingPeer.pc.setRemoteDescription(answer);
-  pendingPeer = null;
-}
-
-function peersCount() { return peers.size; }
-
-export function initMesh({ onMessage: cb } = {}) {
+export function initMesh({ onMessage: cb, onPeerChange: pc } = {}) {
   if (cb) onMessage = cb;
+  if (pc) onPeerChange = pc;
   return {
+    connectSignaling,
+    joinRoom,
     createInvite,
     acceptInvite,
     completeHandshake,
-    peers: peersCount,
+    peers: () => peers.size,
+    peerList: () => [...peers.values()].filter((p) => p.ready).map((p) => ({ key: p.key, pub: p.pub })),
     send,
   };
 }

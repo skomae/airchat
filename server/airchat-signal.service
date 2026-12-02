@@ -1,0 +1,13 @@
+[Unit]
+Description=Air Chat signaling relay (WebSocket)
+After=network.target
+
+[Service]
+User=skomae
+WorkingDirectory=/home/skomae/apps/airchat-signal
+ExecStart=/home/skomae/apps/airchat-signal/.venv/bin/python server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

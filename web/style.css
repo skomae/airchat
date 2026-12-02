@@ -179,3 +179,54 @@ body {
 
 .danger { padding: 12px; border-top: 1px solid var(--border); }
 .danger .btn { width: 100%; }
+
+.room {
+  padding: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.room-head { display: flex; align-items: baseline; gap: 8px; }
+.room-head h2 { margin: 0; font-size: 16px; }
+.room-status { color: var(--muted); font-size: 13px; }
+
+.room-row { display: flex; gap: 8px; }
+.room-row input {
+  flex: 1;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 15px;
+}
+.room-row input:focus { outline: none; border-color: var(--accent); }
+
+.btn-ghost {
+  background: var(--panel2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.peer-list { display: flex; flex-direction: column; gap: 6px; }
+.peer-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  background: var(--panel2);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.peer-word { color: var(--accent2); font-weight: 600; }
+.peer-short { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.peer-tag {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
