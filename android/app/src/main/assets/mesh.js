@@ -60,6 +60,8 @@ function makePeer(key) {
   const pc = new RTCPeerConnection({ iceServers: [] });
   const peer = { key, pc, channel: null, ready: false, pub: null };
   peers.set(key, peer);
+  pc.onconnectionstatechange = () => console.log('[ac]', key.slice(0, 6), 'conn', pc.connectionState);
+  pc.oniceconnectionstatechange = () => console.log('[ac]', key.slice(0, 6), 'ice', pc.iceConnectionState);
   return peer;
 }
 
@@ -96,6 +98,11 @@ function attachChannel(peer, channel) {
     let data;
     try { data = JSON.parse(e.data); } catch (err) { return; }
     if (data && data.t === 'hello') {
+      // Reconnect can leave a stale duplicate connection to the same identity:
+      // drop any older peer that already claims this pubkey.
+      for (const [k, p] of peers) {
+        if (p !== peer && p.pub === data.pub) { removePeer(k); break; }
+      }
       peer.pub = data.pub;
       clearInterval(helloTimer);
       onPeerChange();
@@ -177,11 +184,13 @@ async function offerTo(remoteId) {
   const offer = await peer.pc.createOffer();
   await peer.pc.setLocalDescription(offer);
   await waitIceComplete(peer.pc);
+  console.log('[ac] offer ->', remoteId.slice(0, 6));
   sendSignal({ t: 'offer', sdp: peer.pc.localDescription.sdp });
 }
 
 async function handleOffer(remoteId, sdp) {
   if (peers.has(remoteId)) return;
+  console.log('[ac] offer <-', remoteId.slice(0, 6));
   const peer = makePeer(remoteId);
   const sendSignal = (data) => signaling.send(remoteId, data);
   peer.pc.ondatachannel = (e) => attachChannel(peer, e.channel);
@@ -189,12 +198,14 @@ async function handleOffer(remoteId, sdp) {
   const answer = await peer.pc.createAnswer();
   await peer.pc.setLocalDescription(answer);
   await waitIceComplete(peer.pc);
+  console.log('[ac] answer ->', remoteId.slice(0, 6));
   sendSignal({ t: 'answer', sdp: peer.pc.localDescription.sdp });
 }
 
 async function handleAnswer(remoteId, sdp) {
   const p = peers.get(remoteId);
   if (!p) return;
+  console.log('[ac] answer <-', remoteId.slice(0, 6));
   await p.pc.setRemoteDescription({ type: 'answer', sdp });
 }
 
