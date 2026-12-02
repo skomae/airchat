@@ -110,7 +110,21 @@ body {
   margin-bottom: 8px;
 }
 
+.loc-chip {
+  align-items: center;
+  gap: 8px;
+  background: var(--panel2);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
 .compose-row { display: flex; gap: 8px; }
+.compose-row #locBtn { flex: 0 0 auto; padding: 10px 14px; }
 .compose-row input {
   flex: 1;
   background: var(--panel2);
@@ -227,4 +241,56 @@ body {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* --- location map modal (Leaflet + OSM) --- */
+.map-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.map-modal[hidden] { display: none; }
+
+.map-modal-inner {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  width: 100%;
+  max-width: 560px;
+  height: min(80vh, 720px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.map-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.map-modal-title { font-weight: 600; }
+
+.map-coords {
+  padding: 6px 14px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  border-bottom: 1px solid var(--border);
+}
+
+.map-canvas { flex: 1; min-height: 0; background: var(--panel2); }
+
+.map-modal-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

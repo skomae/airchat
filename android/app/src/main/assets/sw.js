@@ -1,5 +1,5 @@
 // sw.js — cache-first service worker for the Air Chat PWA.
-const CACHE = 'air-chat-v7';
+const CACHE = 'air-chat-v9';
 const ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,8 @@ const ASSETS = [
   './signaling.js',
   './offer-codec.js',
   './sound.js',
+  './soundburst.js',
+  './cssmodem.js',
   './ble.js',
   './ggwave.js',
   './words.js',
@@ -19,6 +21,13 @@ const ASSETS = [
   './icon.svg',
   './icon-192.png',
   './icon-512.png',
+  './vendor/leaflet/leaflet.js',
+  './vendor/leaflet/leaflet.css',
+  './vendor/leaflet/images/layers.png',
+  './vendor/leaflet/images/layers-2x.png',
+  './vendor/leaflet/images/marker-icon.png',
+  './vendor/leaflet/images/marker-icon-2x.png',
+  './vendor/leaflet/images/marker-shadow.png',
 ];
 
 self.addEventListener('install', (event) => {

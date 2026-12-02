@@ -10,6 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -32,7 +33,12 @@
       <span id="replyChipText"></span>
       <button class="btn-link" id="replyCancel" type="button">✕</button>
     </div>
+    <div class="loc-chip" id="locChip" style="display:none">
+      <span>📍 <span id="locChipText"></span></span>
+      <button class="btn-link" id="locClear" type="button">✕</button>
+    </div>
     <div class="compose-row">
+      <button id="locBtn" class="btn btn-ghost" type="button" title="Attach location">📍</button>
       <input id="compose" type="text" placeholder="Type a message…" autocomplete="off" />
       <button id="sendBtn" class="btn" type="button">Send</button>
     </div>
@@ -83,13 +89,32 @@
       <button class="btn" id="soundStopBtn" type="button" style="display:none">Stop</button>
       <span class="room-status" id="soundStatus"></span>
     </div>
+    <div class="peer-actions">
+      <button class="btn" id="burstBtn" type="button">Burst via sound</button>
+      <span class="room-status" id="burstStatus"></span>
+    </div>
   </section>
 
   <section class="danger">
     <button class="btn btn-danger" id="panicBtn" type="button">⚠ Panic — erase identity &amp; messages</button>
   </section>
 
+  <div class="map-modal" id="mapModal" hidden>
+    <div class="map-modal-inner">
+      <div class="map-modal-head">
+        <span class="map-modal-title" id="mapModalTitle">Pick a location</span>
+        <button class="btn-link" id="mapClose" type="button">✕ close</button>
+      </div>
+      <div class="map-coords" id="mapCoords" style="display:none"></div>
+      <div class="map-canvas" id="map"></div>
+      <div class="map-modal-foot">
+        <button class="btn" id="mapAttach" type="button">Attach location</button>
+      </div>
+    </div>
+  </div>
+
   <script src="ggwave.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -474,7 +474,7 @@ async function completeSound(state, answerCompact) {
 // --- send / query ---
 export function setIdentity(ident) { identity = ident; seq = 0; }
 
-export async function send(content, parent = null) {
+export async function send(content, parent = null, gps = null) {
   if (!identity) throw new Error('no identity');
   seq += 1;
   const msg = await buildMessage({
@@ -483,6 +483,7 @@ export async function send(content, parent = null) {
     seq,
     content,
     parent,
+    gps,
   });
   // Opportunistically announce our public key so peers can attest us: piggyback
   // it on this message when it still fits the transport budget.

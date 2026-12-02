@@ -2,6 +2,7 @@
 import { loadIdentity, authorId, shortCode, wordCode, fullFingerprint } from './crypto.js';
 import * as store from './store.js';
 import { initMesh, setIdentity } from './mesh.js';
+import { soundBurstInit } from './soundburst.js';
 
 const SIGNAL_URL = 'wss://signal.fr1.x0t.cc';
 const ROOM = 'airchat';
@@ -24,15 +25,24 @@ function truncateFp(fp) {
 let identity = null;
 let replyTo = null;
 
+// --- location (Leaflet map) ---
+const L = window.L;        // Leaflet global from the vendored script; undefined if it failed to load
+let pendingGps = null;     // {lat, lon} to attach to the NEXT message (pending until send)
+let map = null;            // Leaflet map instance (lazily created on first open)
+let mapMode = 'pick';      // 'pick' (choose coords) | 'view' (show a received coords)
+let pickLatLng = null;     // the point chosen in pick mode
+let pickLayer = null;      // pick-mode marker
+let viewLayer = null;      // view-mode marker
+
 const mesh = initMesh({
   onMessage: () => renderFeed(),
   onPeerChange: () => renderPeers(),
 });
 
 async function renderHeader() {
-  const sc = await shortCode(identity.publicKeyHex);
-  const wc = await wordCode(identity.publicKeyHex);
-  const fp = await fullFingerprint(identity.publicKeyHex);
+  const sc = await shortCode(identity.authorId);
+  const wc = await wordCode(identity.authorId);
+  const fp = await fullFingerprint(identity.authorId);
   $('#shortCode').textContent = sc;
   $('#wordCode').textContent = wc;
   const fpEl = $('#fingerprint');
@@ -105,6 +115,14 @@ function buildRow(m, c) {
   replyBtn.textContent = 'reply';
   replyBtn.addEventListener('click', () => setReply(m));
   actions.appendChild(replyBtn);
+
+  if (m.gps && typeof m.gps.lat === 'number' && typeof m.gps.lon === 'number') {
+    const mapBtn = document.createElement('button');
+    mapBtn.className = 'btn-link';
+    mapBtn.textContent = '📍 map';
+    mapBtn.addEventListener('click', () => openMap('view', [m.gps.lat, m.gps.lon]));
+    actions.appendChild(mapBtn);
+  }
   el.appendChild(actions);
 
   return el;
@@ -132,15 +150,104 @@ function renderReplyChip() {
   }
 }
 
+// --- location map (Leaflet + OpenStreetMap) ---
+// The coordinates themselves are part of the message and work offline; only the
+// OSM tile images need network access at render time.
+function fmtLatLon(lat, lon) {
+  return lat.toFixed(6) + ', ' + lon.toFixed(6);
+}
+
+function renderLocChip() {
+  const chip = $('#locChip');
+  const text = $('#locChipText');
+  if (pendingGps) {
+    text.textContent = fmtLatLon(pendingGps.lat, pendingGps.lon);
+    chip.style.display = 'flex';
+  } else {
+    chip.style.display = 'none';
+    text.textContent = '';
+  }
+}
+
+function clearLocation() {
+  pendingGps = null;
+  renderLocChip();
+}
+
+function openMap(mode, center) {
+  if (!L) return; // Leaflet failed to load; nothing to show
+  mapMode = mode;
+  const isPick = mode === 'pick';
+  $('#mapModal').hidden = false;
+  $('#mapModalTitle').textContent = isPick ? 'Pick a location' : 'Location';
+  $('#mapAttach').style.display = isPick ? 'inline-block' : 'none';
+  $('#mapCoords').style.display = 'none';
+
+  // Default center/zoom: world view for picking; re-center on the pending pick
+  // or the received coords when given.
+  let lat = 20, lon = 0, zoom = 2;
+  if (center) { lat = center[0]; lon = center[1]; zoom = isPick ? 13 : 14; }
+  else if (isPick && pendingGps) { lat = pendingGps.lat; lon = pendingGps.lon; zoom = 13; }
+
+  if (!map) {
+    map = L.map('map').setView([lat, lon], zoom);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+    map.on('click', (e) => { if (mapMode === 'pick') setPick(e.latlng); });
+  } else {
+    map.setView([lat, lon], zoom);
+  }
+
+  // Clear any marker left over from a previous open.
+  if (pickLayer) { map.removeLayer(pickLayer); pickLayer = null; }
+  if (viewLayer) { map.removeLayer(viewLayer); viewLayer = null; }
+  pickLatLng = null;
+
+  if (!isPick && center) {
+    viewLayer = L.marker([lat, lon]).addTo(map);
+    $('#mapCoords').style.display = 'block';
+    $('#mapCoords').textContent = fmtLatLon(lat, lon);
+  }
+
+  // The modal was display:none; let Leaflet recompute its size once visible.
+  setTimeout(() => map.invalidateSize(), 0);
+}
+
+function closeMap() {
+  $('#mapModal').hidden = true;
+  pickLatLng = null;
+  if (pickLayer && map) { map.removeLayer(pickLayer); pickLayer = null; }
+  if (viewLayer && map) { map.removeLayer(viewLayer); viewLayer = null; }
+}
+
+function setPick(latlng) {
+  pickLatLng = latlng;
+  if (pickLayer) map.removeLayer(pickLayer);
+  pickLayer = L.marker(latlng).addTo(map);
+  $('#mapCoords').style.display = 'block';
+  $('#mapCoords').textContent = fmtLatLon(latlng.lat, latlng.lng);
+}
+
+function handleAttach() {
+  if (mapMode !== 'pick' || !pickLatLng) return;
+  pendingGps = { lat: pickLatLng.lat, lon: pickLatLng.lng };
+  renderLocChip();
+  closeMap();
+}
+
 async function handleSend() {
   const input = $('#compose');
   const content = input.value.trim();
   if (!content) return;
   const parent = replyTo;
+  const gps = pendingGps; // attach the pending location to THIS message, if any
   input.value = '';
   cancelReply();
+  clearLocation();
   try {
-    await mesh.send(content, parent);
+    await mesh.send(content, parent, gps);
   } catch (e) {
     console.error('send failed', e);
   }
@@ -301,6 +408,60 @@ function handleSoundStop() {
   $('#soundStatus').textContent = '';
 }
 
+// --- sound burst (CSS chirp modem: noise-robust short messages over audio) ---
+let soundBurst = null;
+let burstListening = false;
+
+async function handleSoundBurst() {
+  const status = (s) => { const el = $('#burstStatus'); if (el) el.textContent = s; };
+  if (!soundBurst) {
+    soundBurst = await soundBurstInit();
+    if (!soundBurst.available) { alert('Sound burst unavailable (no mic)'); soundBurst = null; return; }
+  }
+  if (!burstListening) {
+    burstListening = true;
+    soundBurst.listen(handleBurstReceived);
+    status('listening');
+  }
+  const content = $('#compose').value.trim() || '📡';
+  const gps = pendingGps ? [pendingGps.lat, pendingGps.lon] : null;
+  const burst = JSON.stringify({ a: identity.authorId, m: content, g: gps });
+  status('bursting…');
+  await soundBurst.broadcast(burst);
+  status('listening');
+}
+
+async function handleBurstReceived(text) {
+  let b;
+  try { b = JSON.parse(text); } catch (e) { return; }
+  if (!b || typeof b.m !== 'string' || !b.a) return;
+  const c = await authorCode(b.a);
+  const feed = $('#feed');
+  const row = document.createElement('article');
+  row.className = 'msg';
+  const head = document.createElement('div');
+  head.className = 'msg-head';
+  const w = document.createElement('span');
+  w.className = 'msg-author';
+  w.textContent = c.word;
+  const s = document.createElement('span');
+  s.className = 'msg-short';
+  s.textContent = '#' + c.short;
+  head.append(w, s);
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  body.textContent = b.m;
+  row.append(head, body);
+  if (b.g && Array.isArray(b.g) && b.g.length === 2) {
+    const g = document.createElement('div');
+    g.className = 'msg-parent';
+    g.textContent = '📍 ' + Number(b.g[0]).toFixed(5) + ', ' + Number(b.g[1]).toFixed(5);
+    row.append(g);
+  }
+  feed.appendChild(row);
+  feed.scrollTop = feed.scrollHeight;
+}
+
 function handlePanic() {
   if (!confirm('Erase your identity and all messages? This cannot be undone.')) return;
   store.panic();
@@ -312,6 +473,13 @@ function wireEvents() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
   });
   $('#replyCancel').addEventListener('click', cancelReply);
+  $('#locBtn').addEventListener('click', () => openMap('pick', null));
+  $('#locClear').addEventListener('click', clearLocation);
+  $('#mapClose').addEventListener('click', closeMap);
+  $('#mapAttach').addEventListener('click', handleAttach);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#mapModal').hidden) closeMap();
+  });
   $('#fingerprintCopy').addEventListener('click', () => {
     copyText($('#fingerprint').dataset.full, $('#fingerprintCopy'));
   });
@@ -323,6 +491,7 @@ function wireEvents() {
   $('#panicBtn').addEventListener('click', handlePanic);
   $('#soundPairBtn').addEventListener('click', handleSoundPair);
   $('#soundStopBtn').addEventListener('click', handleSoundStop);
+  $('#burstBtn').addEventListener('click', handleSoundBurst);
 }
 
 async function init() {
