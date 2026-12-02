@@ -5,6 +5,8 @@
 import { buildMessage, messageId, verifyMessage } from './envelope.js';
 import * as store from './store.js';
 import { initSignaling } from './signaling.js';
+import { offerToCompact, compactToOffer, answerToCompact, compactToAnswer } from './offer-codec.js';
+import { soundInit } from './sound.js';
 
 const TTL_DEFAULT = 8;
 const FUTURE_WINDOW_MS = 3600_000;   // 1 hour
@@ -297,6 +299,118 @@ async function completeHandshake(answerB64) {
   pendingPeer = null;
 }
 
+// --- sound pairing (serverless signaling over the speaker/mic) ---
+let soundState = null;
+
+async function startSoundPair(opts = {}) {
+  if (soundState) return soundState;
+  const snd = await soundInit();
+  if (!snd.available) throw new Error('sound unavailable (no ggwave or mic)');
+
+  const state = {
+    token: Math.random().toString(36).slice(2),
+    snd,
+    stopListen: null,
+    myPeer: null,
+    responded: false,
+    connected: false,
+    onStatus: opts.onStatus || (() => {}),
+    timeout: null,
+  };
+  soundState = state;
+
+  // Pre-build my offer (used if I become the initiator after the backoff).
+  const peer = makePeer('s' + Math.random().toString(36).slice(2));
+  state.myPeer = peer;
+  const ch = peer.pc.createDataChannel('chat');
+  attachChannel(peer, ch);
+  const offer = await peer.pc.createOffer();
+  await peer.pc.setLocalDescription(offer);
+  await waitIceComplete(peer.pc);
+  const myOfferCompact = offerToCompact(peer.pc.localDescription.sdp);
+
+  state.stopListen = snd.listen((text) => handleSoundText(state, text));
+  state.onStatus('listening');
+
+  // Listen-first with a random backoff so two devices don't broadcast over each
+  // other's audio. Whoever hears an offer first answers; the other initiates.
+  const backoff = 1500 + Math.random() * 8500; // 1.5-10 s
+  setTimeout(() => {
+    if (soundState !== state || state.responded || state.connected) return;
+    state.onStatus('broadcasting');
+    broadcastLoop(state, state.token + '~offer~' + myOfferCompact, peer);
+  }, backoff);
+
+  state.timeout = setTimeout(() => {
+    if (soundState === state && !state.connected) {
+      state.onStatus('timeout');
+      stopSoundPair();
+    }
+  }, 180000); // 3 min
+
+  return state;
+}
+
+function stopSoundPair() {
+  if (!soundState) return;
+  if (soundState.stopListen) { try { soundState.stopListen(); } catch (e) {} }
+  if (soundState.timeout) clearTimeout(soundState.timeout);
+  soundState = null;
+}
+
+async function broadcastLoop(state, payload, peer) {
+  while (soundState === state && !state.connected && !(peer && peer.ready)) {
+    const t0 = Date.now();
+    await state.snd.broadcast(payload);
+    if (Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 2000)); // playback failed fast
+  }
+  if (soundState === state && peer && peer.ready) {
+    state.connected = true;
+    state.onStatus('connected');
+    try { state.stopListen && state.stopListen(); } catch (e) {}
+  }
+}
+
+function handleSoundText(state, text) {
+  if (soundState !== state || state.connected) return;
+  const parts = String(text).split('~');
+  if (parts.length !== 3) return;
+  const [tag, kind, compact] = parts;
+  if (!tag || !kind || !compact || tag === state.token) return;
+  if (kind === 'offer') {
+    if (!state.responded) { state.responded = true; answerSound(state, compact); }
+  } else if (kind === 'answer') {
+    completeSound(state, compact);
+  }
+}
+
+async function answerSound(state, offerCompact) {
+  // I'm the responder: abandon my own offer and answer theirs.
+  if (state.myPeer) { removePeer(state.myPeer.key); state.myPeer = null; }
+  const peer = makePeer('s' + Math.random().toString(36).slice(2));
+  peer.pc.ondatachannel = (e) => attachChannel(peer, e.channel);
+  try {
+    await peer.pc.setRemoteDescription({ type: 'offer', sdp: compactToOffer(offerCompact) });
+  } catch (e) {
+    removePeer(peer.key);
+    state.responded = false;
+    return;
+  }
+  const answer = await peer.pc.createAnswer();
+  await peer.pc.setLocalDescription(answer);
+  await waitIceComplete(peer.pc);
+  const answerCompact = answerToCompact(peer.pc.localDescription.sdp);
+  state.onStatus('answering');
+  broadcastLoop(state, state.token + '~answer~' + answerCompact, peer);
+}
+
+async function completeSound(state, answerCompact) {
+  if (!state.myPeer || state.connected) return;
+  try {
+    await state.myPeer.pc.setRemoteDescription({ type: 'answer', sdp: compactToAnswer(answerCompact) });
+  } catch (e) { /* ignore duplicate/early answer */ }
+}
+
 // --- send / query ---
 export function setIdentity(ident) { identity = ident; seq = 0; }
 
@@ -334,6 +448,8 @@ export function initMesh({ onMessage: cb, onPeerChange: pc } = {}) {
     createInvite,
     acceptInvite,
     completeHandshake,
+    startSoundPair,
+    stopSoundPair,
     peers: () => peers.size,
     peerList: () => [...peers.values()].filter((p) => p.ready).map((p) => ({ key: p.key, pub: p.pub })),
     send,

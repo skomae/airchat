@@ -270,6 +270,33 @@ async function handleCompleteHandshake() {
   } catch (e) { alert('Failed: ' + e.message); }
 }
 
+async function handleSoundPair() {
+  $('#soundPairBtn').disabled = true;
+  $('#soundStopBtn').style.display = 'inline-block';
+  const status = (s) => {
+    $('#soundStatus').textContent = s;
+    if (s === 'connected' || s === 'timeout') {
+      $('#soundPairBtn').disabled = false;
+      $('#soundStopBtn').style.display = 'none';
+    }
+  };
+  try {
+    await mesh.startSoundPair({ onStatus: status });
+  } catch (e) {
+    alert('Sound pairing failed: ' + e.message);
+    $('#soundPairBtn').disabled = false;
+    $('#soundStopBtn').style.display = 'none';
+    $('#soundStatus').textContent = '';
+  }
+}
+
+function handleSoundStop() {
+  mesh.stopSoundPair();
+  $('#soundPairBtn').disabled = false;
+  $('#soundStopBtn').style.display = 'none';
+  $('#soundStatus').textContent = '';
+}
+
 function handlePanic() {
   if (!confirm('Erase your identity and all messages? This cannot be undone.')) return;
   store.panic();
@@ -290,6 +317,8 @@ function wireEvents() {
   $('#copyAnswerBtn').addEventListener('click', () => copyText($('#answerOut').value, $('#copyAnswerBtn')));
   $('#completeBtn').addEventListener('click', handleCompleteHandshake);
   $('#panicBtn').addEventListener('click', handlePanic);
+  $('#soundPairBtn').addEventListener('click', handleSoundPair);
+  $('#soundStopBtn').addEventListener('click', handleSoundStop);
 }
 
 async function init() {

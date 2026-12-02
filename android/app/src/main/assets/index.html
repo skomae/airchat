@@ -74,10 +74,22 @@
     </div>
   </section>
 
+  <section class="peers">
+    <div class="peers-head">
+      <h2>Sound (no internet)</h2>
+    </div>
+    <div class="peer-actions">
+      <button class="btn" id="soundPairBtn" type="button">Pair via sound</button>
+      <button class="btn" id="soundStopBtn" type="button" style="display:none">Stop</button>
+      <span class="room-status" id="soundStatus"></span>
+    </div>
+  </section>
+
   <section class="danger">
     <button class="btn btn-danger" id="panicBtn" type="button">⚠ Panic — erase identity &amp; messages</button>
   </section>
 
+  <script src="ggwave.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
