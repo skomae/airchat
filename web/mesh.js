@@ -65,21 +65,51 @@ function makePeer(key) {
 
 function attachChannel(peer, channel) {
   peer.channel = channel;
+
+  const sendHello = () => {
+    if (channel.readyState === 'open' && identity) {
+      try { channel.send(JSON.stringify({ t: 'hello', pub: identity.publicKeyHex })); } catch (e) { /* channel gone */ }
+    }
+  };
+
+  // Re-send hello until the remote's identity is known: the one-shot hello sent
+  // on open can be dropped or missed on one side, which shows up as one-way
+  // visibility (A sees B, B does not see A).
+  let helloRetries = 0;
+  const helloTimer = setInterval(() => {
+    helloRetries += 1;
+    if (peer.pub || channel.readyState !== 'open' || helloRetries > 8) {
+      clearInterval(helloTimer);
+      return;
+    }
+    sendHello();
+  }, 1000);
+
   channel.onopen = () => {
     peer.ready = true;
-    try {
-      if (identity) channel.send(JSON.stringify({ t: 'hello', pub: identity.publicKeyHex }));
-    } catch (e) { /* channel gone */ }
+    sendHello();
     onPeerChange();
   };
-  channel.onclose = () => removePeer(peer.key);
-  channel.onerror = () => removePeer(peer.key);
+  channel.onclose = () => { clearInterval(helloTimer); removePeer(peer.key); };
+  channel.onerror = () => { clearInterval(helloTimer); removePeer(peer.key); };
   channel.onmessage = (e) => {
     let data;
     try { data = JSON.parse(e.data); } catch (err) { return; }
-    if (data && data.t === 'hello') { peer.pub = data.pub; onPeerChange(); return; }
+    if (data && data.t === 'hello') {
+      peer.pub = data.pub;
+      clearInterval(helloTimer);
+      onPeerChange();
+      return;
+    }
     handleIncoming(data, peer);
   };
+
+  // Safety net: a channel that is already open when attached never fires onopen.
+  if (channel.readyState === 'open') {
+    peer.ready = true;
+    sendHello();
+    onPeerChange();
+  }
 }
 
 function removePeer(key) {
@@ -97,6 +127,9 @@ async function handleIncoming(data, fromPeer) {
   let ok;
   try { ok = await verifyMessage(data); } catch (e) { return; }
   if (!ok) return;
+  // Derive the peer identity from any valid signed message — a fallback for when
+  // the hello was dropped on one side of the connection.
+  if (fromPeer && !fromPeer.pub) { fromPeer.pub = data.author; onPeerChange(); }
 
   let id;
   try { id = await messageId(data); } catch (e) { return; }
