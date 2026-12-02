@@ -7,7 +7,7 @@ import * as store from './store.js';
 import { initSignaling } from './signaling.js';
 import { offerToCompact, compactToOffer, answerToCompact, compactToAnswer } from './offer-codec.js';
 import { soundInit } from './sound.js';
-import { bleStart, bleSend, bleStop, bleAvailable, bleMyId } from './ble.js';
+import { bleStart, bleSend, bleStop, bleAvailable } from './ble.js';
 
 const TTL_DEFAULT = 8;
 const FUTURE_WINDOW_MS = 3600_000;   // 1 hour
@@ -66,7 +66,7 @@ function waitIceComplete(pc) {
 
 function makePeer(key) {
   const pc = new RTCPeerConnection({ iceServers: [] });
-  const peer = { key, pc, channel: null, ready: false, pub: null };
+  const peer = { key, pc, channel: null, ready: false, pub: null, transport: 'webrtc' };
   peers.set(key, peer);
   pc.onconnectionstatechange = () => {
     console.log('[ac]', key.slice(0, 6), 'conn', pc.connectionState);
@@ -75,6 +75,14 @@ function makePeer(key) {
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') removePeer(key);
   };
   pc.oniceconnectionstatechange = () => console.log('[ac]', key.slice(0, 6), 'ice', pc.iceConnectionState);
+  return peer;
+}
+
+// A BLE data peer: no WebRTC, no SDP. Messages flow straight over the BLE link.
+function makeBlePeer(key) {
+  const peer = { key, transport: 'ble', ready: true, pub: null, pc: null, channel: null };
+  peers.set(key, peer);
+  onPeerChange();
   return peer;
 }
 
@@ -181,7 +189,9 @@ function forward(data, fromPeer, ttl) {
   const text = JSON.stringify({ ...data, ttl });
   for (const p of peers.values()) {
     if (p === fromPeer) continue;
-    if (p.ready && p.channel && p.channel.readyState === 'open') {
+    if (p.transport === 'ble') {
+      bleSend(p.key, text);
+    } else if (p.ready && p.channel && p.channel.readyState === 'open') {
       try { p.channel.send(text); } catch (e) { /* peer gone */ }
     }
   }
@@ -237,22 +247,13 @@ async function handleAnswer(remoteId, sdp) {
 
 function shouldOffer(remoteId) {
   // Deterministic, glare-free: exactly one side offers. The lexicographically
-  // smaller id is the initiator; the larger answers. The id space depends on
-  // the transport (relay signaling id vs BLE token), so compare the right one.
-  const t = peerTransport.get(remoteId);
-  const my = t === 'ble' ? bleMyId() : myId;
-  return my && my < remoteId;
+  // smaller signaling id is the initiator; the larger answers. Relay only —
+  // BLE peers carry data directly and never WebRTC-offer.
+  return myId && myId < remoteId;
 }
 
 function routeSignal(remoteId, data) {
-  const t = peerTransport.get(remoteId);
-  if (t === 'ble') {
-    // BLE: compact the SDP (~150 bytes) so it fits a single MTU write.
-    const compact = data.t === 'offer' ? offerToCompact(data.sdp) : answerToCompact(data.sdp);
-    bleSend(remoteId, JSON.stringify({ t: data.t, c: compact }));
-  } else {
-    signaling.send(remoteId, data);
-  }
+  signaling.send(remoteId, data);
 }
 
 function connectSignaling(url, opts = {}) {
@@ -293,14 +294,14 @@ function startBle(opts = {}) {
   const started = bleStart({
     onPeerFound: (id) => {
       peerTransport.set(id, 'ble');
-      if (shouldOffer(id)) offerTo(id);
+      if (!peers.has(id)) makeBlePeer(id);
     },
     onSignal: (id, raw) => {
+      // BLE is the zero-infrastructure data plane: messages arrive directly.
       let data;
       try { data = JSON.parse(raw); } catch (e) { return; }
-      if (!data || !data.t || !data.c) return;
-      if (data.t === 'offer') handleOffer(id, compactToOffer(data.c));
-      else if (data.t === 'answer') handleAnswer(id, compactToAnswer(data.c));
+      const peer = peers.get(id);
+      if (peer) handleIncoming(data, peer);
     },
     onStatus: (s) => opts.onStatus && opts.onStatus(s),
   });
@@ -476,7 +477,9 @@ export async function send(content, parent = null) {
 
   const text = JSON.stringify({ ...msg, ttl: TTL_DEFAULT });
   for (const p of peers.values()) {
-    if (p.ready && p.channel && p.channel.readyState === 'open') {
+    if (p.transport === 'ble') {
+      bleSend(p.key, text);
+    } else if (p.ready && p.channel && p.channel.readyState === 'open') {
       try { p.channel.send(text); } catch (e) { /* peer gone */ }
     }
   }
