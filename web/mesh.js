@@ -7,13 +7,16 @@ import * as store from './store.js';
 import { initSignaling } from './signaling.js';
 import { offerToCompact, compactToOffer, answerToCompact, compactToAnswer } from './offer-codec.js';
 import { soundInit } from './sound.js';
+import { bleStart, bleSend, bleStop, bleAvailable, bleMyId } from './ble.js';
 
 const TTL_DEFAULT = 8;
 const FUTURE_WINDOW_MS = 3600_000;   // 1 hour
 const DECAY_WINDOW_MS = 86_400_000;  // 24 hours
 
 const peers = new Map();   // key -> { pc, channel, ready, pub }
+const peerTransport = new Map(); // key -> 'relay' | 'ble' | 'sound' | 'manual'
 let pendingPeer = null;    // manual initiator awaiting a remote answer
+let bleActive = false;
 let signaling = null;
 let myId = null;           // this node's signaling id (set on 'joined')
 let room = null;           // room currently joined (for periodic re-sync)
@@ -195,14 +198,14 @@ async function offerTo(remoteId) {
   if (existing && isPeerAlive(existing)) return;
   if (existing) removePeer(remoteId); // dead peer — clean up and re-offer
   const peer = makePeer(remoteId);
-  const sendSignal = (data) => signaling.send(remoteId, data);
+  const send = (data) => routeSignal(remoteId, data);
   const ch = peer.pc.createDataChannel('chat');
   attachChannel(peer, ch);
   const offer = await peer.pc.createOffer();
   await peer.pc.setLocalDescription(offer);
   await waitIceComplete(peer.pc);
   console.log('[ac] offer ->', remoteId.slice(0, 6));
-  sendSignal({ t: 'offer', sdp: peer.pc.localDescription.sdp });
+  send({ t: 'offer', sdp: peer.pc.localDescription.sdp });
   // Timeout: a stale signaling id or a throttled remote never answers. Drop the
   // stuck peer; the periodic re-sync re-offers on the next tick.
   setTimeout(() => {
@@ -215,14 +218,14 @@ async function handleOffer(remoteId, sdp) {
   if (peers.has(remoteId)) return;
   console.log('[ac] offer <-', remoteId.slice(0, 6));
   const peer = makePeer(remoteId);
-  const sendSignal = (data) => signaling.send(remoteId, data);
+  const send = (data) => routeSignal(remoteId, data);
   peer.pc.ondatachannel = (e) => attachChannel(peer, e.channel);
   await peer.pc.setRemoteDescription({ type: 'offer', sdp });
   const answer = await peer.pc.createAnswer();
   await peer.pc.setLocalDescription(answer);
   await waitIceComplete(peer.pc);
   console.log('[ac] answer ->', remoteId.slice(0, 6));
-  sendSignal({ t: 'answer', sdp: peer.pc.localDescription.sdp });
+  send({ t: 'answer', sdp: peer.pc.localDescription.sdp });
 }
 
 async function handleAnswer(remoteId, sdp) {
@@ -234,8 +237,22 @@ async function handleAnswer(remoteId, sdp) {
 
 function shouldOffer(remoteId) {
   // Deterministic, glare-free: exactly one side offers. The lexicographically
-  // smaller signaling id is the initiator; the larger answers.
-  return myId && myId < remoteId;
+  // smaller id is the initiator; the larger answers. The id space depends on
+  // the transport (relay signaling id vs BLE token), so compare the right one.
+  const t = peerTransport.get(remoteId);
+  const my = t === 'ble' ? bleMyId() : myId;
+  return my && my < remoteId;
+}
+
+function routeSignal(remoteId, data) {
+  const t = peerTransport.get(remoteId);
+  if (t === 'ble') {
+    // BLE: compact the SDP (~150 bytes) so it fits a single MTU write.
+    const compact = data.t === 'offer' ? offerToCompact(data.sdp) : answerToCompact(data.sdp);
+    bleSend(remoteId, JSON.stringify({ t: data.t, c: compact }));
+  } else {
+    signaling.send(remoteId, data);
+  }
 }
 
 function connectSignaling(url, opts = {}) {
@@ -243,10 +260,11 @@ function connectSignaling(url, opts = {}) {
   signaling = initSignaling({
     url,
     onStatus: opts.onStatus,
-    onPeerJoined: (id) => { if (shouldOffer(id)) offerTo(id); },
+    onPeerJoined: (id) => { peerTransport.set(id, 'relay'); if (shouldOffer(id)) offerTo(id); },
     onJoined: (peerIds) => {
       myId = signaling.id();
       for (const id of peerIds) {
+        peerTransport.set(id, 'relay');
         if (!isPeerAlive(peers.get(id)) && shouldOffer(id)) offerTo(id);
       }
     },
@@ -267,6 +285,32 @@ function connectSignaling(url, opts = {}) {
 function joinRoom(code) {
   room = code;
   if (signaling) signaling.join(code);
+}
+
+// --- BLE signaling (Android native bridge, noise-immune serverless) ---
+function startBle(opts = {}) {
+  if (bleActive) return true;
+  const started = bleStart({
+    onPeerFound: (id) => {
+      peerTransport.set(id, 'ble');
+      if (shouldOffer(id)) offerTo(id);
+    },
+    onSignal: (id, raw) => {
+      let data;
+      try { data = JSON.parse(raw); } catch (e) { return; }
+      if (!data || !data.t || !data.c) return;
+      if (data.t === 'offer') handleOffer(id, compactToOffer(data.c));
+      else if (data.t === 'answer') handleAnswer(id, compactToAnswer(data.c));
+    },
+    onStatus: (s) => opts.onStatus && opts.onStatus(s),
+  });
+  bleActive = started;
+  return started;
+}
+
+function stopBle() {
+  bleStop();
+  bleActive = false;
 }
 
 // --- manual copy-paste fallback ---
@@ -450,6 +494,9 @@ export function initMesh({ onMessage: cb, onPeerChange: pc } = {}) {
     completeHandshake,
     startSoundPair,
     stopSoundPair,
+    startBle,
+    stopBle,
+    bleAvailable,
     peers: () => peers.size,
     peerList: () => [...peers.values()].filter((p) => p.ready).map((p) => ({ key: p.key, pub: p.pub })),
     send,

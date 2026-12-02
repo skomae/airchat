@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.PermissionRequest
@@ -13,12 +14,27 @@ import android.webkit.WebView
 class MainActivity : Activity() {
 
     private lateinit var webView: WebView
+    private lateinit var bleSignal: BleSignal
 
-    private val runtimePermissions = arrayOf(
-        Manifest.permission.CAMERA,
-        Manifest.permission.RECORD_AUDIO,
-        Manifest.permission.MODIFY_AUDIO_SETTINGS
-    )
+    private val runtimePermissions: Array<String> = buildList {
+        add(Manifest.permission.CAMERA)
+        add(Manifest.permission.RECORD_AUDIO)
+        add(Manifest.permission.MODIFY_AUDIO_SETTINGS)
+
+        // BLE scan results need location on Android 11 and below, and again on Android 14+.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+        // BLUETOOTH_SCAN / ADVERTISE / CONNECT are API 31+ runtime permissions.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }.toTypedArray()
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +61,11 @@ class MainActivity : Activity() {
                 runOnUiThread { request.grant(request.resources) }
             }
         }
+
+        bleSignal = BleSignal(this) { js ->
+            webView.post { webView.evaluateJavascript(js, null) }
+        }
+        webView.addJavascriptInterface(bleSignal, "BleSignal")
 
         enterImmersiveFullscreen()
         requestRuntimePermissions()

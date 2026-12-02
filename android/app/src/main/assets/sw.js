@@ -11,6 +11,7 @@ const ASSETS = [
   './signaling.js',
   './offer-codec.js',
   './sound.js',
+  './ble.js',
   './ggwave.js',
   './words.js',
   './style.css',

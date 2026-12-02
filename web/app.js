@@ -179,6 +179,10 @@ function updateStatus(state) {
 function connect() {
   mesh.connectSignaling(SIGNAL_URL, { onStatus: updateStatus });
   mesh.joinRoom(ROOM);
+  // BLE signaling (Android WebView native bridge; safe no-op in a browser).
+  if (mesh.bleAvailable()) {
+    mesh.startBle({ onStatus: (s) => console.log('[ble]', s) });
+  }
 }
 
 // --- wake lock (keep the node alive while visible) ---
