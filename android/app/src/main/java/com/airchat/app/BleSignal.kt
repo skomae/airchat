@@ -223,7 +223,10 @@ class BleSignal(
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val token = deviceToClientToken.remove(device.address)
-                if (token != null) serverClients.remove(token)
+                if (token != null) {
+                    serverClients.remove(token)
+                    emitPeerLeft(token)
+                }
             }
         }
 
@@ -315,7 +318,10 @@ class BleSignal(
                 gatt.requestMtu(512)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val token = deviceAddressToServerToken.remove(gatt.device.address)
-                if (token != null) clientGatts.remove(token)
+                if (token != null) {
+                    clientGatts.remove(token)
+                    emitPeerLeft(token)
+                }
                 pendingConnects.remove(gatt.device.address)
                 runCatching { gatt.close() }
             }
@@ -448,6 +454,10 @@ class BleSignal(
 
     private fun emitPeerFound(token: String) {
         dispatchToJs("window._bleOnPeerFound('${jsEscape(token)}')")
+    }
+
+    private fun emitPeerLeft(token: String) {
+        dispatchToJs("window._bleOnPeerLeft('${jsEscape(token)}')")
     }
 
     private fun emitData(token: String, data: String) {

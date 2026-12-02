@@ -17,12 +17,13 @@ export function bleAvailable() {
   return typeof window !== 'undefined' && typeof window.BleSignal !== 'undefined';
 }
 
-export function bleStart({ onPeerFound, onSignal, onStatus } = {}) {
+export function bleStart({ onPeerFound, onPeerLeft, onSignal, onStatus } = {}) {
   if (!bleAvailable()) return false;
   if (started) return true;
   started = true;
 
   window._bleOnPeerFound = (token) => { if (onPeerFound) onPeerFound(String(token)); };
+  window._bleOnPeerLeft = (token) => { if (onPeerLeft) onPeerLeft(String(token)); };
   window._bleOnData = (token, data) => { if (onSignal) onSignal(String(token), String(data)); };
   window._bleOnStatus = (status) => { if (onStatus) onStatus(String(status)); };
 

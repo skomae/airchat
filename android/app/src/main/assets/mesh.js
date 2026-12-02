@@ -91,7 +91,7 @@ function attachChannel(peer, channel) {
 
   const sendHello = () => {
     if (channel.readyState === 'open' && identity) {
-      try { channel.send(JSON.stringify({ t: 'hello', pub: identity.publicKeyHex })); } catch (e) { /* channel gone */ }
+      try { channel.send(JSON.stringify({ t: 'hello', pub: identity.authorId })); } catch (e) { /* channel gone */ }
     }
   };
 
@@ -303,6 +303,7 @@ function startBle(opts = {}) {
       const peer = peers.get(id);
       if (peer) handleIncoming(data, peer);
     },
+    onPeerLeft: (id) => removePeer(id),
     onStatus: (s) => opts.onStatus && opts.onStatus(s),
   });
   bleActive = started;
@@ -463,8 +464,7 @@ export async function send(content, parent = null) {
   if (!identity) throw new Error('no identity');
   seq += 1;
   const msg = await buildMessage({
-    publicKeyHex: identity.publicKeyHex,
-    privateKey: identity.privateKey,
+    author: identity.authorId,
     seq,
     content,
     parent,

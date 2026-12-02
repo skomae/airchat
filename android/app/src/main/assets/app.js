@@ -1,5 +1,5 @@
 // app.js — UI wiring: identity header, feed, compose, room status, peers, panic.
-import { loadIdentity, shortCode, wordCode, fullFingerprint } from './crypto.js';
+import { loadAuthorId, shortCode, wordCode, fullFingerprint } from './crypto.js';
 import * as store from './store.js';
 import { initMesh, setIdentity } from './mesh.js';
 
@@ -30,9 +30,9 @@ const mesh = initMesh({
 });
 
 async function renderHeader() {
-  const sc = await shortCode(identity.publicKeyHex);
-  const wc = await wordCode(identity.publicKeyHex);
-  const fp = await fullFingerprint(identity.publicKeyHex);
+  const sc = await shortCode(identity.authorId);
+  const wc = await wordCode(identity.authorId);
+  const fp = await fullFingerprint(identity.authorId);
   $('#shortCode').textContent = sc;
   $('#wordCode').textContent = wc;
   const fpEl = $('#fingerprint');
@@ -329,7 +329,7 @@ async function init() {
   if ('serviceWorker' in navigator) {
     try { navigator.serviceWorker.register('./sw.js').catch(() => {}); } catch (e) { /* ignore */ }
   }
-  identity = await loadIdentity();
+  identity = await loadAuthorId();
   setIdentity(identity);
   wireEvents();
   await renderHeader();
