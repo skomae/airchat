@@ -63,7 +63,12 @@ function makePeer(key) {
   const pc = new RTCPeerConnection({ iceServers: [] });
   const peer = { key, pc, channel: null, ready: false, pub: null };
   peers.set(key, peer);
-  pc.onconnectionstatechange = () => console.log('[ac]', key.slice(0, 6), 'conn', pc.connectionState);
+  pc.onconnectionstatechange = () => {
+    console.log('[ac]', key.slice(0, 6), 'conn', pc.connectionState);
+    // Definitively dead: drop the peer so the re-sync can re-offer. ('disconnected'
+    // is transient and left alone — ICE can recover from it.)
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') removePeer(key);
+  };
   pc.oniceconnectionstatechange = () => console.log('[ac]', key.slice(0, 6), 'ice', pc.iceConnectionState);
   return peer;
 }
@@ -178,8 +183,15 @@ function forward(data, fromPeer, ttl) {
 }
 
 // --- signaling-driven connections ---
+function isPeerAlive(p) {
+  const s = p && p.pc ? p.pc.connectionState : null;
+  return !!p && (p.ready || s === 'connecting' || s === 'connected' || s === 'new');
+}
+
 async function offerTo(remoteId) {
-  if (peers.has(remoteId)) return;
+  const existing = peers.get(remoteId);
+  if (existing && isPeerAlive(existing)) return;
+  if (existing) removePeer(remoteId); // dead peer — clean up and re-offer
   const peer = makePeer(remoteId);
   const sendSignal = (data) => signaling.send(remoteId, data);
   const ch = peer.pc.createDataChannel('chat');
@@ -233,7 +245,7 @@ function connectSignaling(url, opts = {}) {
     onJoined: (peerIds) => {
       myId = signaling.id();
       for (const id of peerIds) {
-        if (!peers.has(id) && shouldOffer(id)) offerTo(id);
+        if (!isPeerAlive(peers.get(id)) && shouldOffer(id)) offerTo(id);
       }
     },
     onSignal: (from, data) => {
