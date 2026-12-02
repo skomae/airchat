@@ -4,8 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f1115" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Air Chat</title>
   <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -36,13 +40,9 @@
 
   <section class="room">
     <div class="room-head">
-      <h2>Room</h2>
-      <span class="room-status" id="roomStatus">auto-join</span>
-    </div>
-    <div class="room-row">
-      <input id="roomCode" type="text" placeholder="room code" autocomplete="off" spellcheck="false" />
-      <button class="btn" id="joinBtn" type="button">Join</button>
-      <button class="btn btn-ghost" id="newRoomBtn" type="button">New</button>
+      <h2>airchat</h2>
+      <span class="room-status" id="roomStatus">connecting…</span>
+      <span class="peer-count" id="peerCount">0 connected</span>
     </div>
     <div class="peer-list" id="peerList"></div>
   </section>
@@ -50,7 +50,6 @@
   <section class="peers">
     <div class="peers-head">
       <h2>Manual (offline)</h2>
-      <span class="peer-count" id="peerCount">0 connected</span>
     </div>
 
     <div class="peer-actions">

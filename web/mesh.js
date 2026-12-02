@@ -165,10 +165,11 @@ async function handleAnswer(remoteId, sdp) {
   await p.pc.setRemoteDescription({ type: 'answer', sdp });
 }
 
-function connectSignaling(url) {
+function connectSignaling(url, opts = {}) {
   if (signaling) return;
   signaling = initSignaling({
     url,
+    onStatus: opts.onStatus,
     onPeerJoined: (id) => offerTo(id),
     onSignal: (from, data) => {
       if (!data) return;

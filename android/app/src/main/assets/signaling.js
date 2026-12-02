@@ -1,17 +1,20 @@
-// signaling.js — room-based WebSocket signaling client (SDP relay).
-// Connects lazily on first join/send; queues messages until the socket opens.
+// signaling.js — room-based WebSocket signaling client (SDP relay) with auto-reconnect.
+// Remembers the last room and re-joins on reconnect, so a backgrounded/killed socket
+// recovers without user action.
 export function initSignaling({ url, onPeerJoined, onSignal, onPeerLeft, onStatus }) {
   let ws = null;
   let selfId = null;
-  const pending = [];
+  let room = null;
+  let reconnectTimer = null;
 
-  function ensureConnected() {
+  function connect() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-    ws = new WebSocket(url);
+    try { ws = new WebSocket(url); } catch (e) { scheduleReconnect(); return; }
     ws.onopen = () => {
-      for (const m of pending) ws.send(JSON.stringify(m));
-      pending.length = 0;
       if (onStatus) onStatus('connected');
+      if (room) {
+        try { ws.send(JSON.stringify({ t: 'join', room })); } catch (e) { /* ignore */ }
+      }
     };
     ws.onmessage = (e) => {
       let m;
@@ -21,23 +24,30 @@ export function initSignaling({ url, onPeerJoined, onSignal, onPeerLeft, onStatu
       else if (m.t === 'peer-left') { if (onPeerLeft) onPeerLeft(m.id); }
       else if (m.t === 'signal') { if (onSignal) onSignal(m.from, m.data); }
     };
-    ws.onclose = () => { if (onStatus) onStatus('disconnected'); };
-    ws.onerror = () => { if (onStatus) onStatus('error'); };
+    ws.onclose = () => { if (onStatus) onStatus('disconnected'); scheduleReconnect(); };
+    ws.onerror = () => { /* onclose follows */ };
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, 2500);
   }
 
   function send(to, data) {
-    ensureConnected();
-    const m = { t: 'signal', to, data };
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
-    else pending.push(m);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ t: 'signal', to, data })); } catch (e) { /* drop */ }
+    }
   }
 
   function join(code) {
-    ensureConnected();
-    const m = { t: 'join', room: code };
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
-    else pending.push(m);
+    room = code;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ t: 'join', room: code })); } catch (e) { /* ignore */ }
+    } else {
+      connect();
+    }
   }
 
+  connect();
   return { join, send, id: () => selfId };
 }

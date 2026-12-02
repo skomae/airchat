@@ -1,10 +1,10 @@
-// app.js — UI wiring: identity header, room, feed, compose, peers, panic.
+// app.js — UI wiring: identity header, feed, compose, room status, peers, panic.
 import { loadIdentity, shortCode, wordCode, fullFingerprint } from './crypto.js';
 import * as store from './store.js';
 import { initMesh, setIdentity } from './mesh.js';
 
 const SIGNAL_URL = 'wss://signal.fr1.x0t.cc';
-const ROOM_KEY = 'ac_room';
+const ROOM = 'airchat';
 const PEERS_KEY = 'ac_peers';
 
 const $ = (sel) => document.querySelector(sel);
@@ -164,29 +164,33 @@ async function copyText(text, btn) {
   setTimeout(() => { btn.textContent = old; }, 1200);
 }
 
-// --- room / signaling ---
-function randomCode() {
-  return Math.random().toString(36).slice(2, 8);
-}
-function getRoom() {
-  try { return localStorage.getItem(ROOM_KEY) || 'airchat'; } catch (e) { return 'airchat'; }
-}
-function setRoom(code) {
-  try { localStorage.setItem(ROOM_KEY, code); } catch (e) { /* storage unavailable */ }
+// --- room / signaling status ---
+function updateStatus(state) {
+  const el = $('#roomStatus');
+  const map = {
+    connected: 'connected',
+    joined: 'connected',
+    disconnected: 'reconnecting…',
+    error: 'reconnecting…',
+  };
+  el.textContent = map[state] || state;
 }
 
 function connect() {
-  const code = ($('#roomCode').value || '').trim() || 'airchat';
-  setRoom(code);
-  mesh.connectSignaling(SIGNAL_URL);
-  mesh.joinRoom(code);
-  $('#roomStatus').textContent = 'joined ' + code;
+  mesh.connectSignaling(SIGNAL_URL, { onStatus: updateStatus });
+  mesh.joinRoom(ROOM);
 }
 
-function newRoom() {
-  $('#roomCode').value = randomCode();
-  connect();
+// --- wake lock (keep the node alive while visible) ---
+let wakeLock = null;
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+  } catch (e) { /* not available (file:// WebView, etc.) */ }
 }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') requestWakeLock();
+});
 
 // --- peers ---
 function knownPeers() {
@@ -275,11 +279,6 @@ function wireEvents() {
   $('#fingerprintCopy').addEventListener('click', () => {
     copyText($('#fingerprint').dataset.full, $('#fingerprintCopy'));
   });
-  $('#joinBtn').addEventListener('click', connect);
-  $('#newRoomBtn').addEventListener('click', newRoom);
-  $('#roomCode').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') connect();
-  });
   $('#createInviteBtn').addEventListener('click', handleCreateInvite);
   $('#copyInviteBtn').addEventListener('click', () => copyText($('#inviteOut').value, $('#copyInviteBtn')));
   $('#acceptInviteBtn').addEventListener('click', handleAcceptInvite);
@@ -295,10 +294,10 @@ async function init() {
   identity = await loadIdentity();
   setIdentity(identity);
   wireEvents();
-  $('#roomCode').value = getRoom();
   await renderHeader();
   await renderFeed();
   connect();
+  requestWakeLock();
   $('#compose').focus();
 }
 
