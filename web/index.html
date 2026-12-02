@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1115" />
+  <title>Air Chat</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>Air Chat</h1>
+    <div class="identity">
+      <div class="identity-short" id="shortCode">·······</div>
+      <div class="identity-word" id="wordCode">word-word-word</div>
+      <div class="identity-fp">
+        <span id="fingerprint">…</span>
+        <button class="btn-link" id="fingerprintCopy" type="button">copy</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="feed" class="feed" aria-live="polite"></main>
+
+  <section class="compose">
+    <div class="reply-chip" id="replyChip" style="display:none">
+      <span id="replyChipText"></span>
+      <button class="btn-link" id="replyCancel" type="button">✕</button>
+    </div>
+    <div class="compose-row">
+      <input id="compose" type="text" placeholder="Type a message…" autocomplete="off" />
+      <button id="sendBtn" class="btn" type="button">Send</button>
+    </div>
+  </section>
+
+  <section class="peers">
+    <div class="peers-head">
+      <h2>Peers</h2>
+      <span class="peer-count" id="peerCount">0 connected</span>
+    </div>
+
+    <div class="peer-actions">
+      <button class="btn" id="createInviteBtn" type="button">Create invite</button>
+      <button class="btn" id="copyInviteBtn" type="button" style="display:none">Copy invite</button>
+    </div>
+    <textarea id="inviteOut" class="sdp" style="display:none" readonly placeholder="invite (base64)"></textarea>
+
+    <div class="peer-actions">
+      <textarea id="inviteIn" class="sdp" placeholder="Paste an invite (base64)…"></textarea>
+      <button class="btn" id="acceptInviteBtn" type="button">Accept invite</button>
+    </div>
+
+    <textarea id="answerOut" class="sdp" style="display:none" readonly placeholder="answer (base64)"></textarea>
+    <div class="peer-actions">
+      <button class="btn" id="copyAnswerBtn" type="button" style="display:none">Copy answer</button>
+    </div>
+
+    <div class="peer-actions">
+      <textarea id="answerIn" class="sdp" placeholder="Paste the answer (base64)…"></textarea>
+      <button class="btn" id="completeBtn" type="button">Complete handshake</button>
+    </div>
+  </section>
+
+  <section class="danger">
+    <button class="btn btn-danger" id="panicBtn" type="button">⚠ Panic — erase identity &amp; messages</button>
+  </section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

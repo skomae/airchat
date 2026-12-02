@@ -1,0 +1,234 @@
+// app.js — UI wiring: identity header, feed, compose, peers, panic.
+import {
+  loadIdentity, shortCode, wordCode, fullFingerprint,
+} from './crypto.js';
+import * as store from './store.js';
+import { initMesh, setIdentity } from './mesh.js';
+
+const $ = (sel) => document.querySelector(sel);
+
+const codeCache = new Map();
+async function authorCode(author) {
+  if (!codeCache.has(author)) {
+    codeCache.set(author, {
+      short: await shortCode(author),
+      word: await wordCode(author),
+    });
+  }
+  return codeCache.get(author);
+}
+
+function truncateFp(fp) {
+  return fp.slice(0, 8) + '…' + fp.slice(-8);
+}
+
+let identity = null;
+let replyTo = null;
+
+const mesh = initMesh({ onMessage: () => renderFeed() });
+
+async function renderHeader() {
+  const sc = await shortCode(identity.publicKeyHex);
+  const wc = await wordCode(identity.publicKeyHex);
+  const fp = await fullFingerprint(identity.publicKeyHex);
+  $('#shortCode').textContent = sc;
+  $('#wordCode').textContent = wc;
+  const fpEl = $('#fingerprint');
+  fpEl.textContent = truncateFp(fp);
+  fpEl.dataset.full = fp;
+}
+
+async function renderFeed() {
+  const msgs = store.all();
+  const feed = $('#feed');
+  const rows = [];
+  for (const m of msgs) {
+    rows.push({ m, c: await authorCode(m.author) });
+  }
+  feed.textContent = '';
+  const frag = document.createDocumentFragment();
+  for (const { m, c } of rows) frag.appendChild(buildRow(m, c));
+  feed.appendChild(frag);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function buildRow(m, c) {
+  const el = document.createElement('article');
+  el.className = 'msg' + (m.parent ? ' msg-reply' : '') + (m.own ? ' msg-own' : '');
+  if (m.clockSuspect) el.classList.add('msg-suspect');
+
+  const head = document.createElement('div');
+  head.className = 'msg-head';
+
+  const word = document.createElement('span');
+  word.className = 'msg-author';
+  word.textContent = c.word;
+  const short = document.createElement('span');
+  short.className = 'msg-short';
+  short.textContent = '#' + c.short;
+  const time = document.createElement('span');
+  time.className = 'msg-time';
+  time.textContent = fmtTime(m.timestampMs);
+  head.append(word, short, time);
+  el.appendChild(head);
+
+  if (m.clockSuspect) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = 'clock-suspect';
+    el.appendChild(badge);
+  }
+
+  if (m.parent) {
+    const pl = document.createElement('div');
+    pl.className = 'msg-parent';
+    pl.textContent = '↩ in reply to ' + m.parent.slice(0, 10) + '…';
+    el.appendChild(pl);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  body.textContent = m.content;
+  el.appendChild(body);
+
+  const actions = document.createElement('div');
+  actions.className = 'msg-actions';
+  const replyBtn = document.createElement('button');
+  replyBtn.className = 'btn-link';
+  replyBtn.textContent = 'reply';
+  replyBtn.addEventListener('click', () => setReply(m));
+  actions.appendChild(replyBtn);
+  el.appendChild(actions);
+
+  return el;
+}
+
+function setReply(m) {
+  replyTo = m.id;
+  renderReplyChip();
+}
+
+function cancelReply() {
+  replyTo = null;
+  renderReplyChip();
+}
+
+function renderReplyChip() {
+  const chip = $('#replyChip');
+  const text = $('#replyChipText');
+  if (replyTo) {
+    text.textContent = 'replying to ' + replyTo.slice(0, 10) + '…';
+    chip.style.display = 'flex';
+  } else {
+    chip.style.display = 'none';
+    text.textContent = '';
+  }
+}
+
+async function handleSend() {
+  const input = $('#compose');
+  const content = input.value.trim();
+  if (!content) return;
+  const parent = replyTo;
+  input.value = '';
+  cancelReply();
+  try {
+    await mesh.send(content, parent);
+  } catch (e) {
+    console.error('send failed', e);
+  }
+}
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    } catch (e2) { alert('Copy failed'); return; }
+  }
+  const old = btn.textContent;
+  btn.textContent = 'copied';
+  setTimeout(() => { btn.textContent = old; }, 1200);
+}
+
+async function handleCreateInvite() {
+  try {
+    const b64 = await mesh.createInvite();
+    const ta = $('#inviteOut');
+    ta.value = b64;
+    ta.style.display = 'block';
+    $('#copyInviteBtn').style.display = 'inline-block';
+  } catch (e) { alert('Failed: ' + e.message); }
+}
+
+async function handleAcceptInvite() {
+  const offerB64 = $('#inviteIn').value.trim();
+  if (!offerB64) { alert('Paste an invite first'); return; }
+  try {
+    const answerB64 = await mesh.acceptInvite(offerB64);
+    const ta = $('#answerOut');
+    ta.value = answerB64;
+    ta.style.display = 'block';
+    $('#copyAnswerBtn').style.display = 'inline-block';
+  } catch (e) { alert('Failed: ' + e.message); }
+}
+
+async function handleCompleteHandshake() {
+  const answerB64 = $('#answerIn').value.trim();
+  if (!answerB64) { alert('Paste the answer first'); return; }
+  try {
+    await mesh.completeHandshake(answerB64);
+    $('#answerIn').value = '';
+    alert('Handshake complete');
+  } catch (e) { alert('Failed: ' + e.message); }
+}
+
+function handlePanic() {
+  if (!confirm('Erase your identity and all messages? This cannot be undone.')) return;
+  store.panic();
+}
+
+function wireEvents() {
+  $('#sendBtn').addEventListener('click', handleSend);
+  $('#compose').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
+  });
+  $('#replyCancel').addEventListener('click', cancelReply);
+  $('#fingerprintCopy').addEventListener('click', () => {
+    copyText($('#fingerprint').dataset.full, $('#fingerprintCopy'));
+  });
+  $('#createInviteBtn').addEventListener('click', handleCreateInvite);
+  $('#copyInviteBtn').addEventListener('click', () => copyText($('#inviteOut').value, $('#copyInviteBtn')));
+  $('#acceptInviteBtn').addEventListener('click', handleAcceptInvite);
+  $('#copyAnswerBtn').addEventListener('click', () => copyText($('#answerOut').value, $('#copyAnswerBtn')));
+  $('#completeBtn').addEventListener('click', handleCompleteHandshake);
+  $('#panicBtn').addEventListener('click', handlePanic);
+  setInterval(() => {
+    $('#peerCount').textContent = mesh.peers() + ' connected';
+  }, 1000);
+}
+
+async function init() {
+  if ('serviceWorker' in navigator) {
+    try { navigator.serviceWorker.register('./sw.js').catch(() => {}); } catch (e) {}
+  }
+  identity = await loadIdentity();
+  setIdentity(identity);
+  wireEvents();
+  await renderHeader();
+  await renderFeed();
+  $('#compose').focus();
+}
+
+init();
