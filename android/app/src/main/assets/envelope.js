@@ -1,23 +1,27 @@
-// envelope.js — compact unsigned message format.
-// No signatures: identity is a short random author id (a claim, not a proof).
-// Dedup and ordering come from the message-id hash of a canonical serialization.
-import { sha256Hex } from './crypto.js';
+// envelope.js — signed message format.
+// The author field is a short id (hash of the public key); the full public key is
+// announced separately (piggybacked on messages) and cached, so a message only
+// carries the short id + a 64-byte signature — not the 65-byte key every time.
+import { sign, verify, sha256Hex } from './crypto.js';
 
 const encoder = new TextEncoder();
 
-export async function buildMessage({ author, seq, content, parent = null }) {
-  return { author, seq, timestampMs: Date.now(), parent, content };
+// Canonical, field-order-fixed serialization for signing and message ids.
+// The signature and the piggybacked `key` are excluded — they are metadata.
+export function canonicalOf(msg) {
+  return encoder.encode(JSON.stringify([msg.author, msg.seq, msg.timestampMs, msg.parent ?? null, msg.content]));
+}
+
+export async function buildMessage({ author, privateKey, seq, content, parent = null }) {
+  const msg = { author, seq, timestampMs: Date.now(), parent, content };
+  const sig = await sign(privateKey, canonicalOf(msg));
+  return { ...msg, sig };
 }
 
 export async function messageId(msg) {
-  // Canonical, field-order-fixed serialization for a stable dedup hash.
-  const canonical = JSON.stringify([msg.author, msg.seq, msg.timestampMs, msg.parent ?? null, msg.content]);
-  return await sha256Hex(encoder.encode(canonical));
+  return await sha256Hex(canonicalOf(msg));
 }
 
-export async function verifyMessage(msg) {
-  // Structural check only — an unsigned message needs an author and text.
-  return typeof msg === 'object' && msg !== null
-    && typeof msg.author === 'string' && msg.author.length > 0
-    && typeof msg.content === 'string';
+export async function verifyMessage(msg, publicKeyHex) {
+  return await verify(publicKeyHex, canonicalOf(msg), msg.sig);
 }

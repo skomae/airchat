@@ -3,6 +3,7 @@
 // copy-paste fallback. Non-trickle ICE (candidates baked into the SDP), so the
 // wire only ever carries an offer or an answer.
 import { buildMessage, messageId, verifyMessage } from './envelope.js';
+import { authorId } from './crypto.js';
 import * as store from './store.js';
 import { initSignaling } from './signaling.js';
 import { offerToCompact, compactToOffer, answerToCompact, compactToAnswer } from './offer-codec.js';
@@ -15,6 +16,8 @@ const DECAY_WINDOW_MS = 86_400_000;  // 24 hours
 
 const peers = new Map();   // key -> { pc, channel, ready, pub }
 const peerTransport = new Map(); // key -> 'relay' | 'ble' | 'sound' | 'manual'
+const keyCache = new Map(); // authorId -> publicKeyHex (learned from announcements)
+const MAX_MSG_BYTES = 480;  // keep a message+key under BLE's 512-byte MTU
 let pendingPeer = null;    // manual initiator awaiting a remote answer
 let bleActive = false;
 let signaling = null;
@@ -91,7 +94,7 @@ function attachChannel(peer, channel) {
 
   const sendHello = () => {
     if (channel.readyState === 'open' && identity) {
-      try { channel.send(JSON.stringify({ t: 'hello', pub: identity.authorId })); } catch (e) { /* channel gone */ }
+      try { channel.send(JSON.stringify({ t: 'hello', pub: identity.authorId, key: identity.publicKeyHex })); } catch (e) { /* channel gone */ }
     }
   };
 
@@ -119,6 +122,7 @@ function attachChannel(peer, channel) {
     let data;
     try { data = JSON.parse(e.data); } catch (err) { return; }
     if (data && data.t === 'hello') {
+      if (data.key) keyCache.set(data.pub, data.key);
       // Reconnect can leave a stale duplicate connection to the same identity:
       // drop any older peer that already claims this pubkey.
       for (const [k, p] of peers) {
@@ -152,12 +156,22 @@ function removePeer(key) {
 // Policy order: verify -> dedup -> quarantine -> decay -> accept + forward (TTL).
 async function handleIncoming(data, fromPeer) {
   if (!data || typeof data !== 'object') return;
+  const author = data.author;
+  if (!author) return;
+  // Learn the author's public key from their own message (piggybacked announcement).
+  if (typeof data.key === 'string') {
+    try {
+      if (await authorId(data.key) === author) keyCache.set(author, data.key);
+    } catch (e) { /* malformed key — ignore */ }
+  }
+  const pubkey = keyCache.get(author);
+  if (!pubkey) return; // no key for this author yet — can't attest, drop.
   let ok;
-  try { ok = await verifyMessage(data); } catch (e) { return; }
+  try { ok = await verifyMessage(data, pubkey); } catch (e) { return; }
   if (!ok) return;
   // Derive the peer identity from any valid signed message — a fallback for when
   // the hello was dropped on one side of the connection.
-  if (fromPeer && !fromPeer.pub) { fromPeer.pub = data.author; onPeerChange(); }
+  if (fromPeer && !fromPeer.pub) { fromPeer.pub = author; onPeerChange(); }
 
   let id;
   try { id = await messageId(data); } catch (e) { return; }
@@ -465,17 +479,22 @@ export async function send(content, parent = null) {
   seq += 1;
   const msg = await buildMessage({
     author: identity.authorId,
+    privateKey: identity.privateKey,
     seq,
     content,
     parent,
   });
+  // Opportunistically announce our public key so peers can attest us: piggyback
+  // it on this message when it still fits the transport budget.
+  const withKey = { ...msg, key: identity.publicKeyHex };
+  const wireMsg = JSON.stringify(withKey).length <= MAX_MSG_BYTES ? withKey : msg;
   const id = await messageId(msg);
   const stored = { ...msg, id, ttl: TTL_DEFAULT, own: true };
   store.markSeen(id);
   store.add(stored);
   onMessage(stored, { own: true });
 
-  const text = JSON.stringify({ ...msg, ttl: TTL_DEFAULT });
+  const text = JSON.stringify({ ...wireMsg, ttl: TTL_DEFAULT });
   for (const p of peers.values()) {
     if (p.transport === 'ble') {
       bleSend(p.key, text);

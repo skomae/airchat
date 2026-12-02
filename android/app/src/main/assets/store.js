@@ -25,6 +25,6 @@ export function clear() {
 
 export function panic() {
   clear();
-  try { localStorage.removeItem('ac_author'); } catch (e) {}
+  try { localStorage.removeItem('ac_identity'); } catch (e) {}
   try { location.reload(); } catch (e) {}
 }
