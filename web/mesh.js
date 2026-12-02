@@ -13,6 +13,9 @@ const DECAY_WINDOW_MS = 86_400_000;  // 24 hours
 const peers = new Map();   // key -> { pc, channel, ready, pub }
 let pendingPeer = null;    // manual initiator awaiting a remote answer
 let signaling = null;
+let myId = null;           // this node's signaling id (set on 'joined')
+let room = null;           // room currently joined (for periodic re-sync)
+let resyncTimer = null;
 let onMessage = () => {};
 let onPeerChange = () => {};
 let identity = null;
@@ -186,6 +189,12 @@ async function offerTo(remoteId) {
   await waitIceComplete(peer.pc);
   console.log('[ac] offer ->', remoteId.slice(0, 6));
   sendSignal({ t: 'offer', sdp: peer.pc.localDescription.sdp });
+  // Timeout: a stale signaling id or a throttled remote never answers. Drop the
+  // stuck peer; the periodic re-sync re-offers on the next tick.
+  setTimeout(() => {
+    const p = peers.get(remoteId);
+    if (p && !p.ready) { console.log('[ac] offer timeout', remoteId.slice(0, 6)); removePeer(remoteId); }
+  }, 10000);
 }
 
 async function handleOffer(remoteId, sdp) {
@@ -209,12 +218,24 @@ async function handleAnswer(remoteId, sdp) {
   await p.pc.setRemoteDescription({ type: 'answer', sdp });
 }
 
+function shouldOffer(remoteId) {
+  // Deterministic, glare-free: exactly one side offers. The lexicographically
+  // smaller signaling id is the initiator; the larger answers.
+  return myId && myId < remoteId;
+}
+
 function connectSignaling(url, opts = {}) {
   if (signaling) return;
   signaling = initSignaling({
     url,
     onStatus: opts.onStatus,
-    onPeerJoined: (id) => offerTo(id),
+    onPeerJoined: (id) => { if (shouldOffer(id)) offerTo(id); },
+    onJoined: (peerIds) => {
+      myId = signaling.id();
+      for (const id of peerIds) {
+        if (!peers.has(id) && shouldOffer(id)) offerTo(id);
+      }
+    },
     onSignal: (from, data) => {
       if (!data) return;
       if (data.t === 'offer') handleOffer(from, data.sdp);
@@ -222,9 +243,15 @@ function connectSignaling(url, opts = {}) {
     },
     onPeerLeft: (id) => removePeer(id),
   });
+  // Periodic re-sync: re-join the room so any peer we lost (stale offer, missed
+  // event) is re-offered. This is what makes the mesh self-heal without a restart.
+  resyncTimer = setInterval(() => {
+    if (signaling && room) signaling.join(room);
+  }, 10000);
 }
 
 function joinRoom(code) {
+  room = code;
   if (signaling) signaling.join(code);
 }
 
