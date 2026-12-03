@@ -393,24 +393,14 @@ async function startSoundPair(opts = {}) {
   state.stopListen = snd.listen((text) => handleSoundText(state, text));
   state.onStatus('listening');
 
-  // Listen-first: wait a random window. If an offer is heard we become the
-  // responder (handled in handleSoundText); if the window elapses we initiate.
-  // The window must be at least as long as one broadcast so a peer that started
-  // first can be heard before we also transmit.
-  const backoff = 6000 + Math.random() * 16000; // 6-22 s
-  setTimeout(() => {
-    if (soundState !== state || state.responded || state.connected) return;
-    state.onStatus('broadcasting');
-    broadcastWithGaps(state, state.token + '~offer~' + myOfferCompact, peer, () => state.responded || state.connected || (peer && peer.ready));
-  }, backoff);
+  // Always listening + broadcast immediately: the mic stays hot and we transmit
+  // our offer right away instead of waiting a backoff window. Half-duplex safety
+  // comes from one-shot broadcasts with silent gaps, not from waiting to speak.
+  state.onStatus('broadcasting');
+  broadcastWithGaps(state, state.token + '~offer~' + myOfferCompact, peer, () => state.responded || state.connected || (peer && peer.ready));
 
-  state.timeout = setTimeout(() => {
-    if (soundState === state && !state.connected) {
-      state.onStatus('timeout');
-      stopSoundPair();
-    }
-  }, 180000); // 3 min
-
+  // Keep listening indefinitely (no timeout teardown): the mic stays hot so any
+  // later offer is still answered. Stop only via stopSoundPair (the Stop button).
   return state;
 }
 
@@ -432,7 +422,7 @@ async function broadcastWithGaps(state, payload, peer, shouldStop, attempts = 3)
     state.txDone = state.snd.broadcast(payload);
     await state.txDone;
     if (soundState !== state || shouldStop()) break;
-    if (i < attempts - 1) await sleep(20000); // silent listening gap for the reply
+    if (i < attempts - 1) await sleep(8000 + Math.random() * 14000); // random silent gap (8-22s) to desync from a peer that also broadcast
   }
   if (soundState === state && peer && peer.ready) {
     state.connected = true;
