@@ -376,6 +376,7 @@ async function startSoundPair(opts = {}) {
     connected: false,
     onStatus: opts.onStatus || (() => {}),
     timeout: null,
+    txDone: Promise.resolve(), // resolves when the in-flight broadcast finishes
   };
   soundState = state;
 
@@ -392,13 +393,15 @@ async function startSoundPair(opts = {}) {
   state.stopListen = snd.listen((text) => handleSoundText(state, text));
   state.onStatus('listening');
 
-  // Listen-first with a random backoff so two devices don't broadcast over each
-  // other's audio. Whoever hears an offer first answers; the other initiates.
-  const backoff = 1500 + Math.random() * 8500; // 1.5-10 s
+  // Listen-first: wait a random window. If an offer is heard we become the
+  // responder (handled in handleSoundText); if the window elapses we initiate.
+  // The window must be at least as long as one broadcast so a peer that started
+  // first can be heard before we also transmit.
+  const backoff = 6000 + Math.random() * 16000; // 6-22 s
   setTimeout(() => {
     if (soundState !== state || state.responded || state.connected) return;
     state.onStatus('broadcasting');
-    broadcastLoop(state, state.token + '~offer~' + myOfferCompact, peer);
+    broadcastWithGaps(state, state.token + '~offer~' + myOfferCompact, peer, () => state.responded || state.connected || (peer && peer.ready));
   }, backoff);
 
   state.timeout = setTimeout(() => {
@@ -418,11 +421,18 @@ function stopSoundPair() {
   soundState = null;
 }
 
-async function broadcastLoop(state, payload, peer) {
-  while (soundState === state && !state.connected && !(peer && peer.ready)) {
-    const t0 = Date.now();
-    await state.snd.broadcast(payload);
-    if (Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 2000)); // playback failed fast
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+// Half-duplex: broadcast ONCE, then a long silent gap so the peer's reply can be
+// heard. Never loop continuously — two phones transmitting at once jam each other
+// and their own echo (echoCancellation is off), which is the "yelling back and
+// forth" failure mode.
+async function broadcastWithGaps(state, payload, peer, shouldStop, attempts = 3) {
+  for (let i = 0; i < attempts && soundState === state && !shouldStop(); i++) {
+    state.txDone = state.snd.broadcast(payload);
+    await state.txDone;
+    if (soundState !== state || shouldStop()) break;
+    if (i < attempts - 1) await sleep(20000); // silent listening gap for the reply
   }
   if (soundState === state && peer && peer.ready) {
     state.connected = true;
@@ -461,7 +471,9 @@ async function answerSound(state, offerCompact) {
   await waitIceComplete(peer.pc);
   const answerCompact = answerToCompact(peer.pc.localDescription.sdp);
   state.onStatus('answering');
-  broadcastLoop(state, state.token + '~answer~' + answerCompact, peer);
+  // Wait for any in-flight offer TX to finish before answering — never overlap.
+  await state.txDone;
+  broadcastWithGaps(state, state.token + '~answer~' + answerCompact, peer, () => state.connected || (peer && peer.ready));
 }
 
 async function completeSound(state, answerCompact) {

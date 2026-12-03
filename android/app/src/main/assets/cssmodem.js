@@ -166,13 +166,8 @@ function fft3072(re, im) {
 // --- encoding ----------------------------------------------------------------
 
 function asciiBytes(text) {
-  const bytes = [];
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c > 255) throw new Error('cssmodem: only ASCII (0..255) payloads supported');
-    bytes.push(c);
-  }
-  return bytes;
+  // UTF-8 encode so any Unicode content (emoji, CJK, accents) is supported.
+  return Array.from(new TextEncoder().encode(text));
 }
 
 // Full symbol stream for a payload: preamble + repetition-coded
@@ -315,7 +310,7 @@ export function decodeSymbols(symbols) {
   let expected = L;
   for (const b of bytes) expected ^= b;
   if (checksum !== expected) return null;
-  return String.fromCharCode(...bytes);
+  return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
 // Full decode: detect preamble, demodulate, reassemble, verify.
