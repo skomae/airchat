@@ -98,7 +98,10 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        // Denial is non-fatal: WebRTC simply won't have camera/mic access.
+        // BLE start may have been deferred waiting for the BLUETOOTH_* grants; retry it now.
+        if (permissions.any { it.startsWith("android.permission.BLUETOOTH_") }) {
+            bleSignal.start()
+        }
     }
 
     override fun onBackPressed() {

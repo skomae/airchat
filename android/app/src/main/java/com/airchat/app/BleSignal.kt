@@ -1,5 +1,6 @@
 package com.airchat.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -20,7 +21,9 @@ import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.pm.PackageManager
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
@@ -121,12 +124,26 @@ class BleSignal(
             emitStatus("error")
             return
         }
+        // API 31+ BLE permissions are runtime-granted by MainActivity; on first
+        // launch the JS calls start() before the grant lands, so guard here
+        // instead of throwing a SecurityException (which crashes the app).
+        if (!hasBlePermissions()) return
         running = true
         startGattServer()
         startAdvertising()
         startScanning()
         emitStatus("started")
         emitStatus("scanning")
+    }
+
+    private fun hasBlePermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+                context.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+                context.checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -196,8 +213,8 @@ class BleSignal(
     @SuppressLint("MissingPermission")
     private fun startGattServer() {
         val manager = bluetoothManager ?: return
-        gattServer = manager.openGattServer(context, gattServerCallback)
-            ?: run { emitStatus("error"); return }
+        gattServer = runCatching { manager.openGattServer(context, gattServerCallback) }
+            .getOrNull() ?: run { emitStatus("error"); return }
 
         val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
