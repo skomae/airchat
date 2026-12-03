@@ -18,6 +18,8 @@
 // waveform as an Int8Array view over WASM heap memory holding raw little-endian
 // Float32 PCM samples (4 bytes per sample). `decode()` accepts those raw bytes.
 
+import { createEchoCanceller } from "./aec.js";
+
 const GG_SAMPLE_RATE = 48000; // ggwave internal + encode/decode rate (see getDefaultParameters)
 const GG_PROTOCOL_AUDIBLE_FAST = 1; // numeric fallback for ProtocolId.GGWAVE_PROTOCOL_AUDIBLE_FAST
 const TX_VOLUME = 10; // 0..100; audible/robust without clipping typical phone speakers
@@ -96,6 +98,14 @@ export async function soundInit() {
   let rxInstance = null; // decode instance (sampleRateInp set to ctx rate)
   let rxInstanceRate = 0;
 
+  // --- known-reference echo canceller state (lets RX run while TX: full-duplex) ---
+  let aec = null;        // NLMS canceller, created once the ctx rate is known
+  let aecTaps = 0;
+  let txRef = null;      // Float32Array: the samples we are currently playing (ctx rate)
+  let txRefRate = 0;
+  let txRefStartMic = 0; // mic sample index txRef[0] lines up with (filter absorbs latency)
+  let micCount = 0;      // running total of mic samples consumed by listen()
+
   function getAudioContext() {
     if (!audioCtx) audioCtx = new AudioContextCtor();
     return audioCtx;
@@ -169,6 +179,12 @@ export async function soundInit() {
     // Resample 48 kHz -> AudioContext rate (linear is fine for this purpose).
     const samples = resampleLinear(f48, GG_SAMPLE_RATE, ctx.sampleRate);
 
+    // Keep these samples as the AEC reference: the mic hears an echo of exactly
+    // this waveform, so the canceller can subtract it while we simultaneously
+    // listen (full-duplex). Stored at ctx rate so no per-block resample is needed.
+    txRef = samples;
+    txRefRate = ctx.sampleRate;
+
     return new Promise((resolve) => {
       try {
         const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
@@ -177,8 +193,10 @@ export async function soundInit() {
         source.buffer = buffer;
         source.connect(ctx.destination);
         source.onended = () => resolve();
+        txRefStartMic = micCount; // anchor reference[0] to the mic clock at playback start
         source.start();
       } catch (_e) {
+        txRef = null; // playback failed -> nothing to cancel
         resolve(); // playback failed
       }
     });
@@ -217,6 +235,14 @@ export async function soundInit() {
     }
 
     if (!ctx) return stop;
+
+    // Create the echo canceller once. taps spans >= ~85 ms so the speaker->mic
+    // latency + echo tail fit inside the filter; stepSize 0.2 converges fast
+    // enough to be useful within a short ggwave broadcast (see test-aec.mjs).
+    if (!aec) {
+      aecTaps = Math.max(4096, Math.ceil(ctx.sampleRate * 0.085));
+      aec = createEchoCanceller({ taps: aecTaps, stepSize: 0.2 });
+    }
 
     navigator.mediaDevices
       .getUserMedia({
@@ -260,7 +286,34 @@ export async function soundInit() {
             if (stopped || rx == null) return;
             try {
               const input = e.inputBuffer.getChannelData(0);
-              const res = mod.decode(rx, toBytes(input));
+              const n = input.length;
+
+              // Echo-cancel the block: subtract our own TX (txRef) from the mic
+              // so only the far-end signal remains. The reference sample for mic
+              // sample `g` is txRef[g - txRefStartMic]; the NLMS taps absorb the
+              // actual speaker->mic latency (a constant offset just shifts which
+              // coefficient holds the echo path). Advance the mic clock for every
+              // sample so the reference stays aligned across blocks.
+              let out = input;
+              if (aec && txRef) {
+                if (txRefRate !== ctx.sampleRate) {
+                  txRef = resampleLinear(txRef, txRefRate, ctx.sampleRate);
+                  txRefRate = ctx.sampleRate;
+                }
+                out = new Float32Array(n);
+                for (let j = 0; j < n; j++) {
+                  const ri = micCount - txRefStartMic;
+                  const ref = ri >= 0 && ri < txRef.length ? txRef[ri] : 0;
+                  out[j] = aec.process(ref, input[j]);
+                  micCount++;
+                }
+                // Free the reference once it is fully played out (echo tail included).
+                if (micCount - txRefStartMic > txRef.length + aecTaps) txRef = null;
+              } else {
+                micCount += n; // keep the mic clock running even when silent
+              }
+
+              const res = mod.decode(rx, toBytes(out));
               if (res && res.length > 0) {
                 const text = new TextDecoder("utf-8").decode(res);
                 handler(text);
